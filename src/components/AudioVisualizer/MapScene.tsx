@@ -22,7 +22,7 @@ import {
 import { clampAnimationBlend, deriveKickFollowLowBands } from '../../lib/terrainResponse';
 import { COVER_SCREEN_POSITION, COVER_SCREEN_ROTATION, SpatialLyrics3D } from './SpatialLyrics3D';
 import { type LyricsSettings } from '../../lib/lyricsSettings';
-import { CAMERA_STATE_STORAGE_KEY, DEFAULT_CAMERA_STATE, normalizeCameraState } from '../../lib/sceneDefaults';
+import { CAMERA_STATE_STORAGE_KEY, DEFAULT_CAMERA_STATE, normalizeCameraState, type CameraState } from '../../lib/sceneDefaults';
 
 extend({ MapShaderMaterial, CoverShaderMaterial, FloatingBlockShaderMaterial });
 
@@ -56,9 +56,9 @@ type MapShaderMaterialInstance = THREE.ShaderMaterial & {
   uRippleColor: THREE.Color;
   uGlowIntensity: number;
   uDispersion: number;
+  uDispersionZone: number;
   uTopBlurZone: number;
   uBottomBlurZone: number;
-  uEdgeSoftness: number;
 };
 
 type CoverShaderMaterialInstance = THREE.ShaderMaterial & {
@@ -82,9 +82,12 @@ export function MapScene({
   resetCameraTrigger = 0,
   cameraFov = 45,
   opticalDispersion = 0,
+  opticalDispersionZone = 0.22,
   opticalTopZone = 0.36,
   opticalBottomZone = 0.30,
-  opticalEdgeSoftness = 0.65,
+  externalCameraState = null,
+  externalCameraVersion = 0,
+  onCameraStateSync,
 }: {
   themeColors?: ThemeColors;
   groundEqSettings?: StoredGroundEqSettings;
@@ -97,9 +100,12 @@ export function MapScene({
   resetCameraTrigger?: number;
   cameraFov?: number;
   opticalDispersion?: number;
+  opticalDispersionZone?: number;
   opticalTopZone?: number;
   opticalBottomZone?: number;
-  opticalEdgeSoftness?: number;
+  externalCameraState?: CameraState | null;
+  externalCameraVersion?: number;
+  onCameraStateSync?: (state: CameraState) => void;
 }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const materialRef = useRef<MapShaderMaterialInstance>(null);
@@ -135,6 +141,44 @@ export function MapScene({
 
   const controlsRef = useRef<any>(null);
   const prevFovRef = useRef<number>(45);
+  const isApplyingExternalCameraRef = useRef(false);
+
+  // Apply parametric camera changes (including boot preset on refresh and tuner slider updates)
+  useEffect(() => {
+    if (!externalCameraState || externalCameraVersion === 0) return;
+    const applyCamera = () => {
+      isApplyingExternalCameraRef.current = true;
+      const target = new THREE.Vector3(
+        externalCameraState.target.x,
+        externalCameraState.target.y,
+        externalCameraState.target.z,
+      );
+      const offset = new THREE.Vector3(
+        externalCameraState.position.x - target.x,
+        externalCameraState.position.y - target.y,
+        externalCameraState.position.z - target.z,
+      );
+      // Scale 45-deg reference distance to current Dolly-Zoom FOV
+      if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - 45) > 0.01) {
+        const refTan = Math.tan(THREE.MathUtils.degToRad(45) / 2);
+        const curTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+        offset.setLength(offset.length() * (refTan / curTan));
+      }
+      camera.position.copy(target).add(offset);
+      if (controlsRef.current) {
+        controlsRef.current.target.copy(target);
+        controlsRef.current.update();
+      }
+      localStorage.setItem(CAMERA_STATE_STORAGE_KEY, JSON.stringify(externalCameraState));
+      window.setTimeout(() => {
+        isApplyingExternalCameraRef.current = false;
+      }, 0);
+    };
+    applyCamera();
+    // Re-sync once after OrbitControls finishes initial mount
+    const timer = window.setTimeout(applyCamera, 30);
+    return () => window.clearTimeout(timer);
+  }, [externalCameraVersion, externalCameraState, camera]);
 
   // Dolly-Zoom FOV compensation: changes perspective compression (wide <-> isometric)
   // while keeping the terrain's apparent size on screen constant.
@@ -500,9 +544,9 @@ export function MapScene({
     mat.uRippleColor.lerp(t.uRippleColor, lerpSpeed);
     mat.uGlowIntensity = THREE.MathUtils.lerp(mat.uGlowIntensity, t.uGlowIntensity, lerpSpeed);
     mat.uDispersion = THREE.MathUtils.lerp(mat.uDispersion ?? 0, opticalDispersion, lerpSpeed);
+    mat.uDispersionZone = THREE.MathUtils.lerp(mat.uDispersionZone ?? 0.22, opticalDispersionZone, lerpSpeed);
     mat.uTopBlurZone = THREE.MathUtils.lerp(mat.uTopBlurZone ?? 0.36, opticalTopZone, lerpSpeed);
     mat.uBottomBlurZone = THREE.MathUtils.lerp(mat.uBottomBlurZone ?? 0.30, opticalBottomZone, lerpSpeed);
-    mat.uEdgeSoftness = THREE.MathUtils.lerp(mat.uEdgeSoftness ?? 0.65, opticalEdgeSoftness, lerpSpeed);
 
     if (fogRef.current) {
         fogRef.current.color.lerp(t.uBaseColor1, lerpSpeed);
@@ -711,6 +755,20 @@ export function MapScene({
         makeDefault 
         enablePan={!!isPerspectiveEditMode}
         enableRotate
+        onChange={() => {
+          if (isApplyingExternalCameraRef.current || !onCameraStateSync || !controlsRef.current) return;
+          if (!(camera instanceof THREE.PerspectiveCamera)) return;
+          const target = controlsRef.current.target;
+          const offset = new THREE.Vector3().subVectors(camera.position, target);
+          const currentTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+          const refTan = Math.tan(THREE.MathUtils.degToRad(45) / 2);
+          offset.setLength(offset.length() * (currentTan / refTan));
+          const normPos = new THREE.Vector3().copy(target).add(offset);
+          onCameraStateSync({
+            position: { x: normPos.x, y: normPos.y, z: normPos.z },
+            target: { x: target.x, y: target.y, z: target.z },
+          });
+        }}
         touches={{
           ONE: THREE.TOUCH.ROTATE,
           TWO: THREE.TOUCH.DOLLY_ROTATE,

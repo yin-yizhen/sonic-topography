@@ -15,16 +15,16 @@ export interface OpticalTunerSettings {
 export const OPTICAL_TUNER_STORAGE_KEY = 'sonic-topography-optical-tuner-v1';
 
 export const DEFAULT_OPTICAL_TUNER_SETTINGS: OpticalTunerSettings = {
-  enabled: false,
-  fov: 45,
-  topBlur: 10,
-  topSize: 36,
-  bottomBlur: 11,
-  bottomSize: 30,
-  edgeSoftness: 65,
-  dispersion: 0,
-  dispersionZone: 22,
-  vignette: 0,
+  enabled: true,
+  fov: 55,
+  topBlur: 24,
+  topSize: 50,
+  bottomBlur: 24,
+  bottomSize: 66,
+  edgeSoftness: 34,
+  dispersion: 55,
+  dispersionZone: 85,
+  vignette: 22,
   grain: 0,
 };
 

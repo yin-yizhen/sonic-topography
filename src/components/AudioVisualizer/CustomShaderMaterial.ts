@@ -24,14 +24,15 @@ const terrainFragmentShader = `
     uniform vec3 uRippleColor;
     uniform float uGlowIntensity;
     uniform float uDispersion;
+    uniform float uDispersionZone;
     uniform float uTopBlurZone;
     uniform float uBottomBlurZone;
-    uniform float uEdgeSoftness;
 
     varying vec2 vUv;
     varying float vElevation;
     varying float vDistance;
     varying vec2 vRippleAnim;
+    varying vec3 vRipplePrism;
     varying vec3 vNormal;
     varying float vRelativeY;
     varying vec2 vInstancePos;
@@ -138,37 +139,45 @@ const terrainFragmentShader = `
          finalColor += currentGlow * rimGlow;
       }
       
-      finalColor += uRippleColor * vRippleAnim.x * 0.6;
-      finalColor += vec3(1.0, 1.0, 1.0) * vRippleAnim.y * 1.2;
+      vec3 origPulseAdd = uRippleColor * vRippleAnim.x * 0.6 + vec3(1.0, 1.0, 1.0) * vRippleAnim.y * 1.2;
 
-      // Clean zero-ghosting depth-driven spectral color shift:
-      // 0 strictly inside the sharp middle focal band; smoothly shifts color as cubes enter top/bottom blur zones.
+      // Pulse-Only 3-Ring RGB Prism Dispersion (zero offscreen pass, zero dark ring, ~0 GPU overhead)
       if (uDispersion > 0.001) {
-        float soft = clamp(uEdgeSoftness, 0.1, 1.0);
-        float topOuter = 1.0 - uTopBlurZone;
-        float topInner = 1.0 - uTopBlurZone * (1.0 - soft);
-        float topBlurMask = uTopBlurZone > 0.001
-          ? smoothstep(topOuter, max(topOuter + 0.005, topInner), vScreenY)
-          : 0.0;
+        float reach = clamp(uDispersionZone, 0.05, 1.0);
+        float effTop = uTopBlurZone * reach;
+        float effBottom = uBottomBlurZone * reach;
+        float topBlurMask = effTop > 0.001 ? smoothstep(1.0 - effTop, 1.0, vScreenY) : 0.0;
+        float bottomBlurMask = effBottom > 0.001 ? smoothstep(effBottom, 0.0, vScreenY) : 0.0;
+        float prismMask = clamp(max(topBlurMask, bottomBlurMask), 0.0, 1.0);
 
-        float bottomOuter = uBottomBlurZone;
-        float bottomInner = uBottomBlurZone * (1.0 - soft);
-        float bottomBlurMask = uBottomBlurZone > 0.001
-          ? smoothstep(bottomOuter, min(bottomOuter - 0.005, bottomInner), vScreenY)
-          : 0.0;
+        float prismAmount = prismMask * uDispersion;
+        if (prismAmount > 0.001) {
+          float themeLum = dot(uFogColor, vec3(0.299, 0.587, 0.114));
+          float isLight = smoothstep(0.45, 0.62, themeLum);
 
-        float defocusMask = clamp(max(topBlurMask, bottomBlurMask), 0.0, 1.0);
-        if (defocusMask > 0.001) {
-          float lum = dot(finalColor, vec3(0.299, 0.587, 0.114));
-          // Preserve dark base cleanly; shift active hills, pulses, and bright glints smoothly
-          float shiftWeight = clamp(smoothstep(0.08, 0.72, lum) * 0.85 + (vRippleAnim.x + vRippleAnim.y) * 0.55 + normElevation * 0.35, 0.0, 1.0);
-          // Smooth optical target tones: far-top shifts toward cool cyan/indigo, near-bottom shifts toward warm amber/coral
-          vec3 coolTarget = vec3(lum * 0.68, lum * 0.96, lum * 1.28);
-          vec3 warmTarget = vec3(lum * 1.26, lum * 0.94, lum * 0.66);
-          vec3 spectralTarget = topBlurMask >= bottomBlurMask ? coolTarget : warmTarget;
-          float mixAmount = clamp(defocusMask * uDispersion * shiftWeight * 0.88, 0.0, 0.88);
-          finalColor = mix(finalColor, spectralTarget, mixAmount);
+          // Dark theme: additive luminous RGB prism rings
+          vec3 darkPrismAdd =
+            vec3(1.0, 0.28, 0.16) * vRipplePrism.r * 1.15 +
+            vec3(0.22, 1.0, 0.58) * vRipplePrism.g * 0.95 +
+            vec3(0.18, 0.58, 1.0) * vRipplePrism.b * 1.15;
+
+          // Light theme (porcelain/mist): mix translucent prism pigment so it stays vivid instead of clipping to white
+          float pSum = clamp(vRipplePrism.r + vRipplePrism.g + vRipplePrism.b, 0.0, 1.0);
+          vec3 lightPrismTarget =
+            (vec3(0.92, 0.30, 0.26) * vRipplePrism.r +
+             vec3(0.18, 0.72, 0.52) * vRipplePrism.g +
+             vec3(0.22, 0.48, 0.92) * vRipplePrism.b) / max(0.001, vRipplePrism.r + vRipplePrism.g + vRipplePrism.b);
+
+          vec3 darkFinal = finalColor + mix(origPulseAdd, darkPrismAdd, prismAmount);
+          vec3 lightBase = finalColor + origPulseAdd * (1.0 - prismAmount * 0.55);
+          vec3 lightFinal = mix(lightBase, lightPrismTarget, clamp(pSum * prismAmount * 0.85, 0.0, 0.85));
+
+          finalColor = mix(darkFinal, lightFinal, isLight);
+        } else {
+          finalColor += origPulseAdd;
         }
+      } else {
+        finalColor += origPulseAdd;
       }
       
       // Aerial Perspective / Backdrop Blend
@@ -222,9 +231,9 @@ export const MapShaderMaterial = shaderMaterial(
     uRippleColor: new THREE.Color(0.2, 0.9, 1.0),
     uGlowIntensity: 1.0,
     uDispersion: 0.0,
+    uDispersionZone: 0.22,
     uTopBlurZone: 0.36,
     uBottomBlurZone: 0.30,
-    uEdgeSoftness: 0.65,
   },
   // vertex shader
   `
@@ -242,6 +251,7 @@ export const MapShaderMaterial = shaderMaterial(
     uniform float uDensity;
     uniform float uEnergy;
     uniform float uAmplitude;
+    uniform float uDispersion;
     
     struct Ripple {
       vec2 pos;
@@ -256,6 +266,7 @@ export const MapShaderMaterial = shaderMaterial(
     varying float vElevation;
     varying float vDistance;
     varying vec2 vRippleAnim; // x for normal, y for white
+    varying vec3 vRipplePrism; // R (outer), G (center), B (inner) dispersed pulse rings
     varying vec3 vNormal;
     varying float vRelativeY;
     varying vec2 vInstancePos;
@@ -357,8 +368,10 @@ export const MapShaderMaterial = shaderMaterial(
       float rippleElevation = 0.0;
       float rippleIntensityNormal = 0.0;
       float rippleIntensityWhite = 0.0;
+      vec3 ripplePrismSum = vec3(0.0);
       float speed = 15.0;
       float width = 3.0;
+      float dispShift = uDispersion * 2.6;
 
       for(int i = 0; i < 10; i++) {
         if(uRipples[i].isActive > 0.0) {
@@ -389,11 +402,22 @@ export const MapShaderMaterial = shaderMaterial(
            } else {
                rippleIntensityNormal += rPulse;
            }
+
+           if (uDispersion > 0.001) {
+               float dR = d - dispShift;
+               float dB = d + dispShift;
+               float prismWidth = max(curWidth * 1.15, 1.4);
+               float wR = exp(-dR * dR / prismWidth);
+               float wG = rippleWave;
+               float wB = exp(-dB * dB / prismWidth);
+               ripplePrismSum += vec3(wR, wG, wB) * fade * uRipples[i].strength;
+           }
         }
       }
       
       elevation += rippleElevation;
       vRippleAnim = vec2(clamp(rippleIntensityNormal, 0.0, 1.0), clamp(rippleIntensityWhite, 0.0, 1.0));
+      vRipplePrism = clamp(ripplePrismSum, 0.0, 1.0);
       vElevation = elevation;
 
       float yPos = position.y + 0.5; // 0 to 1
@@ -442,9 +466,9 @@ export const FloatingBlockShaderMaterial = shaderMaterial(
     uRippleColor: new THREE.Color(0.2, 0.9, 1.0),
     uGlowIntensity: 1.0,
     uDispersion: 0.0,
+    uDispersionZone: 0.22,
     uTopBlurZone: 0.36,
     uBottomBlurZone: 0.30,
-    uEdgeSoftness: 0.65,
   },
   // vertex shader
   `

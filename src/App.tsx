@@ -1,16 +1,25 @@
 import { Canvas } from '@react-three/fiber';
 import { UI } from './components/UI/UI';
 import { MapScene } from './components/AudioVisualizer/MapScene';
-import { PrismDispersionPass } from './components/AudioVisualizer/PrismDispersionPass';
 import { AudioDebugger } from './components/AudioDebugger/AudioDebugger';
 import { useEffect, useState } from 'react';
 import { readGroundEqSettingsStorage, writeGroundEqSettingsStorage, type StoredGroundEqSettings } from './lib/groundEqSettings';
 import {
+  CAMERA_STATE_STORAGE_KEY,
   DEFAULT_CAMERA_POSITION,
+  DEFAULT_CAMERA_STATE,
   GLOBAL_SCENE_SETTINGS_STORAGE_KEY,
+  normalizeCameraState,
   readGlobalSceneSettingsStorage,
+  type CameraState,
   type GlobalSceneSettings,
 } from './lib/sceneDefaults';
+import {
+  DEFAULT_TUNED_CAMERA_PARAMS,
+  cameraParamsToState,
+  cameraStateToParams,
+  type CameraParams,
+} from './lib/cameraParamUtils';
 import {
   BUILT_IN_THEME_IDS,
   CUSTOM_THEME_ID,
@@ -27,9 +36,13 @@ import {
   type CustomThemeSettings,
   type ThemeRotationSettings,
 } from './lib/themes';
-import { readLyricsSettingsStorage, writeLyricsSettingsStorage, type LyricsSettings } from './lib/lyricsSettings';
 import {
-  readOpticalTunerStorage,
+  DEFAULT_LYRICS_SETTINGS,
+  writeLyricsSettingsStorage,
+  type LyricsSettings,
+} from './lib/lyricsSettings';
+import {
+  DEFAULT_OPTICAL_TUNER_SETTINGS,
   writeOpticalTunerStorage,
   type OpticalTunerSettings,
 } from './lib/opticalTunerSettings';
@@ -52,16 +65,25 @@ export default function App() {
   const activeCustomTheme = customThemes.find((preset) => preset.id === activeCustomThemeId) || customThemes[0];
   const availableRotationThemeIds = [...BUILT_IN_THEME_IDS, ...customThemes.map((preset) => preset.id)];
   const [themeRotation, setThemeRotation] = useState<ThemeRotationSettings>(() => readThemeRotationStorage(availableRotationThemeIds));
-  const [lyricsSettings, setLyricsSettings] = useState<LyricsSettings>(readLyricsSettingsStorage);
+  const [lyricsSettings, setLyricsSettings] = useState<LyricsSettings>(() => ({
+    ...DEFAULT_LYRICS_SETTINGS,
+    style: 'focus-plane',
+    'focus-plane': { ...DEFAULT_LYRICS_SETTINGS['focus-plane'] },
+  }));
   const [showDebugger, setShowDebugger] = useState(false);
   const [currentLyricsText, setCurrentLyricsText] = useState('');
   const [lyricsVisible, setLyricsVisible] = useState(true);
   const [coverVisible, setCoverVisible] = useState(true);
-  const [globalSceneSettings, setGlobalSceneSettings] = useState<GlobalSceneSettings>(readGlobalSceneSettingsStorage);
+  const [globalSceneSettings, setGlobalSceneSettings] = useState<GlobalSceneSettings>(() => ({
+    ...readGlobalSceneSettingsStorage(),
+    rotationSpeed: 0.15,
+  }));
 
   // Track current song to pass cover to 3D scene
   const [currentSong, setCurrentSong] = useState<any | null>(null);
-  const [opticalTuner, setOpticalTuner] = useState<OpticalTunerSettings>(readOpticalTunerStorage);
+  const [opticalTuner, setOpticalTuner] = useState<OpticalTunerSettings>(() => ({
+    ...DEFAULT_OPTICAL_TUNER_SETTINGS,
+  }));
   const [showOpticalTuner, setShowOpticalTuner] = useState(false);
 
   const updateOpticalTuner = (next: OpticalTunerSettings) => {
@@ -92,6 +114,23 @@ export default function App() {
 
   const [isPerspectiveEditMode, setIsPerspectiveEditMode] = useState(false);
   const [resetCameraTrigger, setResetCameraTrigger] = useState(0);
+  const [cameraParams, setCameraParams] = useState<CameraParams>(() => ({
+    ...DEFAULT_TUNED_CAMERA_PARAMS,
+  }));
+  const [externalCameraState, setExternalCameraState] = useState<CameraState | null>(() =>
+    cameraParamsToState(DEFAULT_TUNED_CAMERA_PARAMS),
+  );
+  const [externalCameraVersion, setExternalCameraVersion] = useState(1);
+
+  const handleCameraParamsChange = (next: CameraParams) => {
+    setCameraParams(next);
+    setExternalCameraState(cameraParamsToState(next));
+    setExternalCameraVersion((v) => v + 1);
+  };
+
+  const handleCameraStateSync = (state: CameraState) => {
+    setCameraParams(cameraStateToParams(state));
+  };
 
   useEffect(() => {
     localStorage.setItem(GLOBAL_SCENE_SETTINGS_STORAGE_KEY, JSON.stringify(globalSceneSettings));
@@ -237,17 +276,13 @@ export default function App() {
             isPerspectiveEditMode={isPerspectiveEditMode}
             resetCameraTrigger={resetCameraTrigger}
             cameraFov={activeCameraFov}
-            opticalDispersion={0}
+            opticalDispersion={opticalTuner.enabled ? opticalTuner.dispersion / 100 : 0}
+            opticalDispersionZone={opticalTuner.dispersionZone / 100}
             opticalTopZone={opticalTuner.enabled ? opticalTuner.topSize / 100 : 0}
             opticalBottomZone={opticalTuner.enabled ? opticalTuner.bottomSize / 100 : 0}
-            opticalEdgeSoftness={opticalTuner.edgeSoftness / 100}
-          />
-          <PrismDispersionPass
-            enabled={opticalTuner.enabled}
-            dispersion={opticalTuner.dispersion / 100}
-            dispersionZone={opticalTuner.dispersionZone / 100}
-            topBlurZone={opticalTuner.topSize / 100}
-            bottomBlurZone={opticalTuner.bottomSize / 100}
+            externalCameraState={externalCameraState}
+            externalCameraVersion={externalCameraVersion}
+            onCameraStateSync={handleCameraStateSync}
           />
         </Canvas>
         {opticalTuner.enabled && (
@@ -331,6 +366,11 @@ export default function App() {
           accentHex={accentHex}
           lyricsSettings={lyricsSettings}
           onLyricsSettingsChange={updateLyricsSettings}
+          cameraParams={cameraParams}
+          onCameraParamsChange={handleCameraParamsChange}
+          onResetCamera={() => setResetCameraTrigger((prev) => prev + 1)}
+          rotationSpeed={sceneRotationSpeed}
+          onRotationSpeedChange={(rotationSpeed) => updateGlobalSceneSettings({ rotationSpeed })}
           onChange={updateOpticalTuner}
           onClose={() => setShowOpticalTuner(false)}
         />

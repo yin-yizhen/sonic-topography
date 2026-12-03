@@ -13,18 +13,23 @@ import {
   MAX_CHARS_PER_LINE_MAX,
   MAX_CHARS_PER_LINE_MIN,
   type LyricStyleConfig,
-  type LyricsPosition,
   type LyricsSettings,
   type LyricsStyleType,
 } from '../../lib/lyricsSettings';
+import { DEFAULT_TUNED_CAMERA_PARAMS, type CameraParams } from '../../lib/cameraParamUtils';
 
-type TunerTab = 'dof' | 'lyrics';
+type TunerTab = 'dof' | 'camera' | 'lyrics';
 
 interface OpticalTunerPanelProps {
   settings: OpticalTunerSettings;
   accentHex: string;
   lyricsSettings: LyricsSettings;
   onLyricsSettingsChange: (next: LyricsSettings) => void;
+  cameraParams: CameraParams;
+  onCameraParamsChange: (next: CameraParams) => void;
+  onResetCamera: () => void;
+  rotationSpeed: number;
+  onRotationSpeedChange: (speed: number) => void;
   onChange: (next: OpticalTunerSettings) => void;
   onClose: () => void;
 }
@@ -64,23 +69,16 @@ function SliderRow({ label, value, min, max, step = 1, unit = '', accentHex, onC
   );
 }
 
-const POSITION_GRID: { id: LyricsPosition; label: string }[] = [
-  { id: 'top-left', label: '左上' },
-  { id: 'top-center', label: '中上' },
-  { id: 'top-right', label: '右上' },
-  { id: 'center-left', label: '左中' },
-  { id: 'center', label: '居中' },
-  { id: 'center-right', label: '右中' },
-  { id: 'bottom-left', label: '左下' },
-  { id: 'bottom-center', label: '中下' },
-  { id: 'bottom-right', label: '右下' },
-];
-
 export function OpticalTunerPanel({
   settings,
   accentHex,
   lyricsSettings,
   onLyricsSettingsChange,
+  cameraParams,
+  onCameraParamsChange,
+  onResetCamera,
+  rotationSpeed,
+  onRotationSpeedChange,
   onChange,
   onClose,
 }: OpticalTunerPanelProps) {
@@ -93,6 +91,10 @@ export function OpticalTunerPanel({
 
   const patchOptical = (partial: Partial<OpticalTunerSettings>) => {
     onChange({ ...settings, ...partial });
+  };
+
+  const patchCamera = (partial: Partial<CameraParams>) => {
+    onCameraParamsChange({ ...cameraParams, ...partial });
   };
 
   const patchLyricConfig = (partial: Partial<LyricStyleConfig>) => {
@@ -114,11 +116,15 @@ export function OpticalTunerPanel({
 
   const handleReset = () => {
     if (activeTab === 'dof') {
-      onChange({ ...DEFAULT_OPTICAL_TUNER_SETTINGS, enabled: settings.enabled });
+      onChange({ ...DEFAULT_OPTICAL_TUNER_SETTINGS });
+    } else if (activeTab === 'camera') {
+      onCameraParamsChange({ ...DEFAULT_TUNED_CAMERA_PARAMS });
+      onRotationSpeedChange(0.15);
     } else {
       onLyricsSettingsChange({
         ...lyricsSettings,
-        [activeStyle]: { ...DEFAULT_LYRICS_SETTINGS[activeStyle] },
+        style: 'focus-plane',
+        'focus-plane': { ...DEFAULT_LYRICS_SETTINGS['focus-plane'] },
       });
     }
   };
@@ -127,6 +133,10 @@ export function OpticalTunerPanel({
     try {
       const payload = {
         optical: settings,
+        camera: {
+          ...cameraParams,
+          rotationSpeed,
+        },
         lyrics: {
           style: activeStyle,
           config: activeLyricConfig,
@@ -180,10 +190,11 @@ export function OpticalTunerPanel({
       </div>
 
       {/* Category Tabs */}
-      <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/8 p-0.5">
+      <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/8 p-0.5">
         {([
-          { id: 'dof', label: '景深 / 镜头' },
-          { id: 'lyrics', label: '歌词 / 字体' },
+          { id: 'dof', label: '景深' },
+          { id: 'camera', label: '镜头' },
+          { id: 'lyrics', label: '歌词' },
         ] as const).map((tab) => (
           <button
             key={tab.id}
@@ -327,6 +338,85 @@ export function OpticalTunerPanel({
             unit="%"
             accentHex={accentHex}
             onChange={(grain) => patchOptical({ grain, enabled: true })}
+          />
+        </div>
+      ) : activeTab === 'camera' ? (
+        <div className="flex flex-col gap-2.5">
+          <SliderRow
+            label="俯仰角 (Pitch)"
+            value={cameraParams.pitch}
+            min={5}
+            max={82}
+            step={0.5}
+            unit="°"
+            accentHex={accentHex}
+            onChange={(pitch) => patchCamera({ pitch })}
+          />
+          <SliderRow
+            label="水平旋转 (Yaw)"
+            value={cameraParams.yaw}
+            min={-180}
+            max={180}
+            step={0.5}
+            unit="°"
+            accentHex={accentHex}
+            onChange={(yaw) => patchCamera({ yaw })}
+          />
+          <SliderRow
+            label="镜头距离 (Distance)"
+            value={cameraParams.distance}
+            min={15}
+            max={220}
+            step={1}
+            unit=""
+            accentHex={accentHex}
+            onChange={(distance) => patchCamera({ distance })}
+          />
+
+          <div className="h-px bg-white/10 my-0.5" />
+
+          <SliderRow
+            label="画面上下偏移 (Target Y)"
+            value={cameraParams.targetY}
+            min={-25}
+            max={25}
+            step={0.5}
+            unit=""
+            accentHex={accentHex}
+            onChange={(targetY) => patchCamera({ targetY })}
+          />
+          <SliderRow
+            label="画面左右偏移 (Target X)"
+            value={cameraParams.targetX}
+            min={-40}
+            max={40}
+            step={0.5}
+            unit=""
+            accentHex={accentHex}
+            onChange={(targetX) => patchCamera({ targetX })}
+          />
+          <SliderRow
+            label="画面前后偏移 (Target Z)"
+            value={cameraParams.targetZ}
+            min={-40}
+            max={40}
+            step={0.5}
+            unit=""
+            accentHex={accentHex}
+            onChange={(targetZ) => patchCamera({ targetZ })}
+          />
+
+          <div className="h-px bg-white/10 my-0.5" />
+
+          <SliderRow
+            label="地形自转速度"
+            value={rotationSpeed}
+            min={0}
+            max={1.5}
+            step={0.05}
+            unit=""
+            accentHex={accentHex}
+            onChange={onRotationSpeedChange}
           />
         </div>
       ) : (
