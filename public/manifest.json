@@ -1,0 +1,9 @@
+{
+  "name": "Sonic Topography",
+  "short_name": "Sonic",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#06080d",
+  "theme_color": "#f7f9fb"
+}

@@ -123,8 +123,10 @@ export function OpticalTunerPanel({
     } else {
       onLyricsSettingsChange({
         ...lyricsSettings,
-        style: 'focus-plane',
+        style: 'title-card',
+        'title-card': { ...DEFAULT_LYRICS_SETTINGS['title-card'] },
         'focus-plane': { ...DEFAULT_LYRICS_SETTINGS['focus-plane'] },
+        'editorial-margin': { ...DEFAULT_LYRICS_SETTINGS['editorial-margin'] },
       });
     }
   };
@@ -152,7 +154,7 @@ export function OpticalTunerPanel({
 
   return (
     <div
-      className="fixed bottom-24 right-4 z-[65] w-[276px] max-h-[76vh] overflow-y-auto scrollbar-none rounded-2xl border border-white/15 bg-black/72 backdrop-blur-xl shadow-2xl text-white select-none p-3.5 flex flex-col gap-3"
+      className="optical-tuner-panel fixed bottom-24 right-4 z-[65] w-[276px] max-h-[76vh] overflow-y-auto scrollbar-none rounded-2xl border border-white/15 bg-black/72 backdrop-blur-xl shadow-2xl text-white select-none p-3.5 flex flex-col gap-3"
       style={{ pointerEvents: 'auto' }}
     >
       {/* Header */}

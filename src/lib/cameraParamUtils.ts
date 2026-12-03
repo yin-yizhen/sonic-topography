@@ -11,9 +11,9 @@ export interface CameraParams {
 }
 
 export const DEFAULT_TUNED_CAMERA_PARAMS: CameraParams = {
-  yaw: 1.5,
-  pitch: 35.5,
-  distance: 84,
+  yaw: -6,
+  pitch: 29,
+  distance: 105.5,
   targetX: -0.5,
   targetY: -1,
   targetZ: 2,

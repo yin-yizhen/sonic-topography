@@ -146,6 +146,7 @@ export const LyricsDisplay: React.FC<LyricsDisplayProps> = ({ lrcText, translate
         lyricsSettings={lyricsSettings}
         isPlaying={isPlaying}
         isLightScene={isLightScene}
+        accentHex={accentHex}
       />
     );
   }
@@ -376,7 +377,7 @@ const DynamicBounceLyrics: React.FC<{
   );
 };
 
-function getOpticalTextPalette(isLightScene: boolean) {
+function getOpticalTextPalette(isLightScene: boolean, accentHex?: string) {
   return isLightScene
     ? {
         primary: 'rgba(26, 30, 32, 0.92)',
@@ -385,10 +386,12 @@ function getOpticalTextPalette(isLightScene: boolean) {
         subtleShadow: '0 1px 12px rgba(255, 255, 255, 0.45)',
       }
     : {
-        primary: 'rgba(244, 244, 246, 0.94)',
+        primary: 'rgba(246, 247, 250, 0.95)',
         secondary: 'rgba(230, 232, 238, 0.40)',
         hairline: 'rgba(255, 255, 255, 0.18)',
-        subtleShadow: '0 1px 14px rgba(0, 0, 0, 0.35)',
+        subtleShadow: accentHex
+          ? `0 0 26px ${accentHex}44, 0 0 9px ${accentHex}26, 0 2px 14px rgba(0, 0, 0, 0.52)`
+          : '0 1px 14px rgba(0, 0, 0, 0.35)',
       };
 }
 
@@ -586,7 +589,8 @@ const FocusPlaneLyrics: React.FC<{
   lyricsSettings: MergedLyricsConfig;
   isPlaying: boolean;
   isLightScene: boolean;
-}> = ({ lyrics, activeIndex, lyricsSettings, isPlaying, isLightScene }) => {
+  accentHex?: string;
+}> = ({ lyrics, activeIndex, lyricsSettings, isPlaying, isLightScene, accentHex }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const [translateY, setTranslateY] = useState(0);
@@ -598,7 +602,7 @@ const FocusPlaneLyrics: React.FC<{
   const posY = lyricsSettings.posY ?? 22;
   const textAlign = lyricsSettings.textAlign ?? 'center';
 
-  const palette = getOpticalTextPalette(isLightScene);
+  const palette = getOpticalTextPalette(isLightScene, accentHex);
   const fontClass = lyricsSettings.fontFamily === 'serif' ? 'font-serif' : 'font-sans';
   const alignClass =
     textAlign === 'right'

@@ -1,3 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __qqDirname = path.dirname(fileURLToPath(import.meta.url));
+const QQ_COOKIE_FILE = path.join(process.env.SONIC_DATA_DIR || path.join(__qqDirname, '..', 'data'), 'qq-cookie.txt');
+
 const QQ_COOKIE_HEADER = 'x-qq-music-cookie';
 const QQ_MUSICU_URL = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const QQ_SMARTBOX_URL = 'https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg';
@@ -18,6 +25,13 @@ const QQ_QUALITY_CANDIDATES = [
 ];
 
 let qqCookie = '';
+try {
+  if (fs.existsSync(QQ_COOKIE_FILE)) {
+    qqCookie = fs.readFileSync(QQ_COOKIE_FILE, 'utf8').trim();
+  }
+} catch {
+  // ignore persisted cookie read errors
+}
 
 function parseCookieString(cookieText) {
   const out = {};
@@ -113,6 +127,16 @@ function qqCookieAvatar(cookie, uin) {
 
 function setQQCookie(cookieText) {
   qqCookie = normalizeQQCookieInput(cookieText);
+  try {
+    fs.mkdirSync(path.dirname(QQ_COOKIE_FILE), { recursive: true });
+    if (qqCookie) {
+      fs.writeFileSync(QQ_COOKIE_FILE, qqCookie, 'utf8');
+    } else if (fs.existsSync(QQ_COOKIE_FILE)) {
+      fs.unlinkSync(QQ_COOKIE_FILE);
+    }
+  } catch {
+    // ignore persisted cookie write errors
+  }
 }
 
 function readHeaderCookie(req) {

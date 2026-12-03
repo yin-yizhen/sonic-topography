@@ -19,6 +19,8 @@ import {
 } from '../../lib/groundEqSettings';
 import { LyricsDisplay } from './LyricsDisplay';
 import { SplashScreen } from './SplashScreen';
+import { KugouLandscapeHud } from './KugouLandscapeHud';
+import type { DayNightMode } from '../../lib/albumColorTheme';
 
 import {
   readDisplaySettingsStorage,
@@ -124,6 +126,10 @@ interface UIProps {
   isPerspectiveEditMode?: boolean;
   onPerspectiveEditModeChange?: (mode: boolean) => void;
   onResetCamera?: () => void;
+  isCameraModified?: boolean;
+  dayNightMode?: DayNightMode;
+  onDayNightModeChange?: (mode: DayNightMode) => void;
+  albumPreviewHex?: string | null;
   tiltShiftDepth?: number;
   onTiltShiftDepthChange?: (value: number) => void;
   onToggleOpticalTuner?: () => void;
@@ -311,7 +317,7 @@ function loadStoredTriggerSettings() {
 
 loadStoredTriggerSettings();
 
-export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, themeRotation, groundEqSettings, onThemeChange, onCustomThemesChange, onThemeRotationChange, onGroundEqSettingsChange, lyricsSettings, onLyricsSettingsChange, globalSceneSettings, onGlobalSceneSettingsChange, onCurrentSongChange, onCurrentLyricsChange, onLyricsVisibilityChange, onCoverVisibilityChange, isPerspectiveEditMode, onPerspectiveEditModeChange, onResetCamera, tiltShiftDepth = 0, onTiltShiftDepthChange, onToggleOpticalTuner, opticalTunerActive = false }: UIProps) {
+export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, themeRotation, groundEqSettings, onThemeChange, onCustomThemesChange, onThemeRotationChange, onGroundEqSettingsChange, lyricsSettings, onLyricsSettingsChange, globalSceneSettings, onGlobalSceneSettingsChange, onCurrentSongChange, onCurrentLyricsChange, onLyricsVisibilityChange, onCoverVisibilityChange, isPerspectiveEditMode, onPerspectiveEditModeChange, onResetCamera, isCameraModified = false, dayNightMode = 'day', onDayNightModeChange, albumPreviewHex = null, tiltShiftDepth = 0, onTiltShiftDepthChange, onToggleOpticalTuner, opticalTunerActive = false }: UIProps) {
   const lang = useLanguage();
   const {
     updateStatus,
@@ -1534,6 +1540,231 @@ export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, th
     window.addEventListener('click', handleGlobalClick);
     return () => window.removeEventListener('click', handleGlobalClick);
   }, []);
+
+  // --- Kugou Mobile Landscape Mode: Pure Ambient <-> Tap-to-Reveal HUD ---
+  // Press ',' (or '，') to temporarily toggle the original desktop sidebars (for QQ Music login / playlist setup)
+  const [showLegacyDesktopUi, setShowLegacyDesktopUi] = useState(false);
+  const [kugouHudVisible, setKugouHudVisible] = useState(false);
+  const kugouHideTimerRef = useRef<number | null>(null);
+  const tapStartRef = useRef<{ x: number; y: number; time: number; pointerId: number } | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const handleLegacyToggleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === ',' || e.key === '，' || e.code === 'Comma') {
+        e.preventDefault();
+        setShowLegacyDesktopUi((prev) => {
+          const next = !prev;
+          if (next) setKugouHudVisible(false);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', handleLegacyToggleKey);
+    return () => window.removeEventListener('keydown', handleLegacyToggleKey);
+  }, []);
+
+  const clearKugouHideTimer = () => {
+    if (kugouHideTimerRef.current !== null) {
+      window.clearTimeout(kugouHideTimerRef.current);
+      kugouHideTimerRef.current = null;
+    }
+  };
+
+  const bumpKugouHideTimer = () => {
+    clearKugouHideTimer();
+    kugouHideTimerRef.current = window.setTimeout(() => {
+      setKugouHudVisible(false);
+    }, 5000);
+  };
+
+  useEffect(() => {
+    if (kugouHudVisible) {
+      bumpKugouHideTimer();
+    } else {
+      clearKugouHideTimer();
+    }
+    return () => clearKugouHideTimer();
+  }, [kugouHudVisible]);
+
+  useEffect(() => {
+    if (showLegacyDesktopUi) return;
+    const isIgnoredTarget = (target: EventTarget | null) => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(
+        target.closest('.kugou-hud-interactive') ||
+        target.closest('.optical-tuner-panel') ||
+        target.closest('button') ||
+        target.closest('input'),
+      );
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      activePointersRef.current.add(e.pointerId);
+      // Multi-touch (e.g. pinch zoom) cancels tap-to-reveal
+      if (activePointersRef.current.size > 1) {
+        tapStartRef.current = null;
+        return;
+      }
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (isIgnoredTarget(e.target)) {
+        tapStartRef.current = null;
+        return;
+      }
+      tapStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        time: Date.now(),
+        pointerId: e.pointerId,
+      };
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      activePointersRef.current.delete(e.pointerId);
+      const start = tapStartRef.current;
+      tapStartRef.current = null;
+      if (!start || start.pointerId !== e.pointerId) return;
+      const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+      const elapsed = Date.now() - start.time;
+      // Only treat crisp taps (< 8px travel, < 420ms) as HUD toggle; drag/rotate/zoom stays pure
+      if (dist < 8 && elapsed < 420) {
+        setKugouHudVisible((prev) => !prev);
+      }
+    };
+
+    const handlePointerCancel = (e: PointerEvent) => {
+      activePointersRef.current.delete(e.pointerId);
+      tapStartRef.current = null;
+    };
+
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('pointerup', handlePointerUp, true);
+    window.addEventListener('pointercancel', handlePointerCancel, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('pointerup', handlePointerUp, true);
+      window.removeEventListener('pointercancel', handlePointerCancel, true);
+    };
+  }, [showLegacyDesktopUi]);
+
+  const isLightScene =
+    resolvedTheme.uFogColor.r * 0.299 +
+      resolvedTheme.uFogColor.g * 0.587 +
+      resolvedTheme.uFogColor.b * 0.114 >
+    0.5;
+
+  const isKugouLandscapeMode = !showLegacyDesktopUi;
+  if (isKugouLandscapeMode) {
+    const hasTrack = trackName !== 'No track selected';
+    const songTitle = currentSong?.name || (hasTrack ? trackName : 'Sonic Topography');
+    const songArtist = currentSong?.artist || '';
+    const songCover = currentSong?.cover || currentSong?.picUrl || '';
+    return (
+      <>
+        {showSplash && (
+          <SplashScreen
+            onComplete={handleSplashComplete}
+            surfaceColor={surfaceHex}
+            accentColor={accentHex}
+          />
+        )}
+
+        <input
+          type="file"
+          ref={fileInputRef}
+          accept="audio/*,.lrc"
+          multiple
+          className="hidden"
+          onChange={handleFileChange}
+        />
+
+        {isDragging && (
+          <div
+            className="fixed inset-0 z-[70] backdrop-blur-sm border-2 border-dashed m-4 rounded-xl flex items-center justify-center font-mono text-2xl tracking-widest pointer-events-none"
+            style={{ backgroundColor: `${accentHex}1a`, borderColor: accentHex, color: accentHex }}
+          >
+            DROP AUDIO FILE TO PLAY
+          </div>
+        )}
+
+        {hasTrack && lyricsText && (
+          <LyricsDisplay
+            lrcText={lyricsText}
+            translatedLrcText={translatedLyricsText}
+            currentTime={currentTime}
+            isPlaying={isPlaying && displaySettings.showLyrics}
+            accentHex={accentHex}
+            isLightScene={isLightScene}
+            lyricsSettings={{ ...currentStyleConfig, style: lyricsSettings.style }}
+          />
+        )}
+
+        <KugouLandscapeHud
+          visible={kugouHudVisible}
+          onDismiss={() => setKugouHudVisible(false)}
+          onActivity={bumpKugouHideTimer}
+          isLightSurface={isLightScene}
+          accentHex={accentHex}
+          title={songTitle}
+          artist={songArtist}
+          coverUrl={songCover}
+          isPlaying={isPlaying}
+          hasTrack={hasTrack}
+          canSkip={getCurrentQueue().length > 0}
+          currentTime={currentTime}
+          duration={duration}
+          onTogglePlay={async () => {
+            if (!hasTrack) {
+              try {
+                const statusRes = await fetch('/api/qq/login/status');
+                const status = await statusRes.json().catch(() => null);
+                if (status?.loggedIn) {
+                  const plRes = await fetch('/api/qq/user/playlists');
+                  const plData = await plRes.json().catch(() => null);
+                  const playlistsList = Array.isArray(plData?.playlists) ? plData.playlists : [];
+                  if (playlistsList.length > 0) {
+                    const trRes = await fetch(
+                      `/api/qq/playlist/tracks?id=${encodeURIComponent(String(playlistsList[0].id))}&limit=80`,
+                    );
+                    const trData = await trRes.json().catch(() => null);
+                    const songsList = Array.isArray(trData?.songs) ? trData.songs : [];
+                    if (songsList.length > 0) {
+                      setNeteaseCloudSongs(songsList);
+                      loadNeteaseSong(songsList[0], songsList);
+                      return;
+                    }
+                  }
+                }
+              } catch {
+                // fallback to demo below
+              }
+              loadDemo();
+            } else {
+              togglePlay();
+            }
+          }}
+          onPrev={() => playFromQueue(-1)}
+          onNext={() => playFromQueue(1)}
+          onSeek={(newTime) => {
+            if (engine.audioElement) {
+              engine.audioElement.currentTime = newTime;
+              setCurrentTime(newTime);
+            }
+          }}
+          dayNightMode={dayNightMode}
+          onDayNightModeChange={(mode) => onDayNightModeChange?.(mode)}
+          albumPreviewHex={albumPreviewHex}
+          isCameraModified={isCameraModified}
+          onResetCamera={() => onResetCamera?.()}
+        />
+      </>
+    );
+  }
 
   return (
     <>

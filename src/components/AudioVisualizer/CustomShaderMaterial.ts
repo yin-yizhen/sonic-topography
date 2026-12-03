@@ -112,16 +112,26 @@ const terrainFragmentShader = `
          float edge = min(edgeX + edgeY, 1.0);
          finalColor += currentGlow * edge * 0.8 * (topIntensity + 0.3);
          
-         // Presence / Sharpness flickers
+         // Presence / Sharpness flickers — match pulse accent color (visible on both light and dark bases)
+         float flashThemeLum = dot(uFogColor, vec3(0.299, 0.587, 0.114));
+         float flashIsLight = smoothstep(0.45, 0.62, flashThemeLum);
+         vec3 sparkleTint = mix(mix(uRippleColor, vec3(1.0), 0.25), uRippleColor, flashIsLight);
+
          float flashChance = smoothstep(0.3, 1.0, uPresence);
          if (fract(rnd * 53.0) > 0.98 - flashChance * 0.1) {
              float flashSync = sin(uTime * 40.0 + rnd * 100.0) * 0.5 + 0.5;
-             finalColor += mix(vec3(1.0), vec3(0.5, 1.0, 1.0), rnd) * flashSync * uPresence * (1.0 + uSharpness * 2.0) * twinkleMultiplier;
+             float flashAmt = flashSync * uPresence * (1.0 + uSharpness * 2.0) * twinkleMultiplier;
+             vec3 darkSpark = finalColor + sparkleTint * flashAmt;
+             vec3 lightSpark = mix(finalColor, sparkleTint, clamp(flashAmt * 0.85, 0.0, 0.92));
+             finalColor = mix(darkSpark, lightSpark, flashIsLight);
          }
          
-         // Brilliance micro-sparks strictly on edges
+         // Brilliance micro-sparks strictly on edges — match pulse accent color
          if (edge > 0.5 && fract(rnd * 89.0 + uTime * 2.0) > 0.98) {
-             finalColor += vec3(1.0) * uBrilliance * 3.0 * twinkleMultiplier;
+             float sparkAmt = uBrilliance * 3.0 * twinkleMultiplier;
+             vec3 darkMicro = finalColor + sparkleTint * sparkAmt;
+             vec3 lightMicro = mix(finalColor, sparkleTint, clamp(sparkAmt * 0.75, 0.0, 0.92));
+             finalColor = mix(darkMicro, lightMicro, flashIsLight);
          }
 
       } else {
@@ -139,7 +149,13 @@ const terrainFragmentShader = `
          finalColor += currentGlow * rimGlow;
       }
       
-      vec3 origPulseAdd = uRippleColor * vRippleAnim.x * 0.6 + vec3(1.0, 1.0, 1.0) * vRippleAnim.y * 1.2;
+      float themeLum = dot(uFogColor, vec3(0.299, 0.587, 0.114));
+      float isLight = smoothstep(0.45, 0.62, themeLum);
+
+      vec3 origPulseAdd = uRippleColor * vRippleAnim.x * 0.72 + mix(uRippleColor, vec3(1.0), 0.55) * vRippleAnim.y * 1.1;
+      float lightPulseAlpha = clamp(vRippleAnim.x * 0.85 + vRippleAnim.y * 0.92, 0.0, 0.88);
+      vec3 lightPulseColor = mix(uRippleColor, vec3(0.08, 0.10, 0.14), vRippleAnim.y * 0.25);
+      vec3 lightPulseBase = mix(finalColor, lightPulseColor, lightPulseAlpha);
 
       // Pulse-Only 3-Ring RGB Prism Dispersion (zero offscreen pass, zero dark ring, ~0 GPU overhead)
       if (uDispersion > 0.001) {
@@ -152,9 +168,6 @@ const terrainFragmentShader = `
 
         float prismAmount = prismMask * uDispersion;
         if (prismAmount > 0.001) {
-          float themeLum = dot(uFogColor, vec3(0.299, 0.587, 0.114));
-          float isLight = smoothstep(0.45, 0.62, themeLum);
-
           // Dark theme: additive luminous RGB prism rings
           vec3 darkPrismAdd =
             vec3(1.0, 0.28, 0.16) * vRipplePrism.r * 1.15 +
@@ -169,15 +182,14 @@ const terrainFragmentShader = `
              vec3(0.22, 0.48, 0.92) * vRipplePrism.b) / max(0.001, vRipplePrism.r + vRipplePrism.g + vRipplePrism.b);
 
           vec3 darkFinal = finalColor + mix(origPulseAdd, darkPrismAdd, prismAmount);
-          vec3 lightBase = finalColor + origPulseAdd * (1.0 - prismAmount * 0.55);
-          vec3 lightFinal = mix(lightBase, lightPrismTarget, clamp(pSum * prismAmount * 0.85, 0.0, 0.85));
+          vec3 lightFinal = mix(lightPulseBase, lightPrismTarget, clamp(pSum * prismAmount * 0.85, 0.0, 0.85));
 
           finalColor = mix(darkFinal, lightFinal, isLight);
         } else {
-          finalColor += origPulseAdd;
+          finalColor = mix(finalColor + origPulseAdd, lightPulseBase, isLight);
         }
       } else {
-        finalColor += origPulseAdd;
+        finalColor = mix(finalColor + origPulseAdd, lightPulseBase, isLight);
       }
       
       // Aerial Perspective / Backdrop Blend
@@ -562,15 +574,18 @@ export const FloatingBlockShaderMaterial = shaderMaterial(
       
       float distFade = 1.0 - smoothstep(40.0, 75.0, centerDist);
       vec3 brightCool = mix(coolCore, vec3(1.0), 0.24);
-      targetGlow = mix(targetGlow, brightCool, uBrightness * 0.6);
+      targetGlow = mix(targetGlow, brightCool, uBrightness * 0.3);
+      // Surrounding floating sparkle blocks match the pulse accent color
+      targetGlow = mix(targetGlow, uRippleColor, 0.78);
       
-      vec3 currentGlow = mix(cBase2, targetGlow, normElevation) * uGlowIntensity * distFade;
+      float fbThemeLum = dot(uFogColor, vec3(0.299, 0.587, 0.114));
+      float fbIsLight = smoothstep(0.45, 0.62, fbThemeLum);
+      vec3 currentGlow = mix(cBase2, targetGlow, clamp(normElevation + 0.35, 0.0, 1.0)) * mix(uGlowIntensity, 1.0, fbIsLight) * distFade;
       
       currentGlow = mix(currentGlow, uRippleColor, vRippleAnim.x);
-      currentGlow = mix(currentGlow, vec3(1.0, 1.0, 1.0), vRippleAnim.y);
       
-      // The entire block glows like a crystal
-      float topIntensity = smoothstep(0.0, 0.4, normElevation);
+      // The entire block glows like a crystal tinted by the pulse accent color
+      float topIntensity = smoothstep(0.0, 0.35, normElevation + 0.2);
       float twinkleDistFalloff = smoothstep(60.0, 30.0, centerDist);
       float twinkleMultiplier = mix(twinkleDistFalloff, 1.0, smoothstep(0.01, 0.1, normElevation));
 
@@ -580,20 +595,21 @@ export const FloatingBlockShaderMaterial = shaderMaterial(
       float edgeX = smoothstep(0.05, 0.01, vUv.x) + smoothstep(0.95, 0.99, vUv.x);
       float edgeY = smoothstep(0.05, 0.01, vUv.y) + smoothstep(0.95, 0.99, vUv.y);
       float edge = min(edgeX + edgeY, 1.0);
-      finalColor += currentGlow * edge * 0.8 * (topIntensity + 0.3);
+      finalColor = mix(finalColor + currentGlow * edge * 0.8 * (topIntensity + 0.3), mix(finalColor, uRippleColor, edge * 0.65), fbIsLight);
       
       float flashChance = smoothstep(0.3, 1.0, uPresence);
       if (fract(rnd * 53.0) > 0.98 - flashChance * 0.1) {
           float flashSync = sin(uTime * 40.0 + rnd * 100.0) * 0.5 + 0.5;
-          finalColor += mix(vec3(1.0), vec3(0.5, 1.0, 1.0), rnd) * flashSync * uPresence * (1.0 + uSharpness * 2.0) * twinkleMultiplier;
+          float flashAmt = flashSync * uPresence * (1.0 + uSharpness * 2.0) * twinkleMultiplier;
+          finalColor = mix(finalColor + uRippleColor * flashAmt, mix(finalColor, uRippleColor, clamp(flashAmt * 0.85, 0.0, 0.92)), fbIsLight);
       }
       
       if (edge > 0.5 && fract(rnd * 89.0 + uTime * 2.0) > 0.98) {
-          finalColor += vec3(1.0) * uBrilliance * 3.0 * twinkleMultiplier;
+          float sparkAmt = uBrilliance * 3.0 * twinkleMultiplier;
+          finalColor = mix(finalColor + uRippleColor * sparkAmt, mix(finalColor, uRippleColor, clamp(sparkAmt * 0.75, 0.0, 0.92)), fbIsLight);
       }
       
-      finalColor += uRippleColor * vRippleAnim.x * 0.6;
-      finalColor += vec3(1.0, 1.0, 1.0) * vRippleAnim.y * 1.2;
+      finalColor = mix(finalColor + uRippleColor * vRippleAnim.x * 0.6, mix(finalColor, uRippleColor, clamp(vRippleAnim.x * 0.85, 0.0, 0.88)), fbIsLight);
       
       float aerialFog = smoothstep(30.0, 65.0, vDistance);
       vec3 atmosphericColor = mix(cBase1, cBase2, 0.4);

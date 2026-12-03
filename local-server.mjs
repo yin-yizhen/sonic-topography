@@ -1,5 +1,7 @@
 ﻿import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { registerQQMusicExpressRoutes } from './server/qq-music.mjs';
 import { streamNeteaseAudioResponse } from './server/netease-audio-proxy.mjs';
@@ -27,6 +29,70 @@ registerUpdateExpressRoutes(app);
 
 app.get('/api/playlists', async (_req, res) => {
   res.json({ playlists: await readPlaylistsFile() });
+});
+
+// --- Live Tuner Sync (Desktop OpticalTuner -> Phone lightweight ?since=ts poll) ---
+let latestLiveTunerPayload = null;
+
+app.get('/api/live-tuner', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const since = Number(req.query.since || 0);
+  if (!latestLiveTunerPayload || latestLiveTunerPayload.ts <= since) {
+    res.json({ changed: false, ts: latestLiveTunerPayload?.ts || 0 });
+    return;
+  }
+  res.json({ changed: true, ...latestLiveTunerPayload });
+});
+
+app.post('/api/live-tuner', (req, res) => {
+  const body = req.body;
+  if (!body || typeof body !== 'object' || !body.state) {
+    res.status(400).json({ ok: false });
+    return;
+  }
+  latestLiveTunerPayload = {
+    senderId: String(body.senderId || ''),
+    ts: Date.now(),
+    state: body.state,
+  };
+  res.json({ ok: true, ts: latestLiveTunerPayload.ts });
+});
+
+app.get('/api/cover-proxy', async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl) {
+      res.status(400).end();
+      return;
+    }
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      res.status(400).end();
+      return;
+    }
+    const allowedHost = /(^|\.)(gtimg\.cn|qpic\.cn|music\.126\.net|qq\.com|kugou\.com)$/i.test(parsed.hostname);
+    if (!allowedHost) {
+      res.status(403).end();
+      return;
+    }
+    const upstream = await fetch(parsed.toString(), {
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        Referer: parsed.hostname.includes('126.net') ? 'https://music.163.com/' : 'https://y.qq.com/',
+      },
+    });
+    if (!upstream.ok) {
+      res.status(upstream.status).end();
+      return;
+    }
+    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+    const arrayBuffer = await upstream.arrayBuffer();
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(Buffer.from(arrayBuffer));
+  } catch {
+    res.status(502).end();
+  }
 });
 
 app.put('/api/playlists', async (req, res) => {
@@ -259,9 +325,59 @@ app.get('/api/netease/audio', async (req, res) => {
   }
 });
 
-app.use(express.static(path.join(__dirname, 'dist')));
+const distDir = path.join(__dirname, 'dist');
+const gzipCache = new Map();
+
+// Fast built-in gzip compression + immutable caching for hashed dist/assets/*
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (req.path.startsWith('/api/')) return next();
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip')) return next();
+
+  const relPath = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
+  const fullPath = path.resolve(distDir, relPath);
+  if (!fullPath.startsWith(distDir)) return next();
+
+  const ext = path.extname(fullPath).toLowerCase();
+  const compressible = ext === '.js' || ext === '.css' || ext === '.html' || ext === '.json' || ext === '.svg';
+  if (!compressible || !fs.existsSync(fullPath)) return next();
+
+  try {
+    const stat = fs.statSync(fullPath);
+    if (!stat.isFile()) return next();
+    const cacheKey = `${fullPath}:${stat.mtimeMs}`;
+    let gz = gzipCache.get(cacheKey);
+    if (!gz) {
+      gz = zlib.gzipSync(fs.readFileSync(fullPath), { level: 6 });
+      if (gzipCache.size > 60) gzipCache.clear();
+      gzipCache.set(cacheKey, gz);
+    }
+    const mimeMap = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+    };
+    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (req.path.startsWith('/assets/')) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+    res.send(gz);
+    return;
+  } catch {
+    return next();
+  }
+});
+
+app.use(express.static(distDir));
 app.get('*', (_req, res) => {
-  res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+  res.sendFile(path.join(distDir, 'index.html'));
 });
 
 app.listen(port, '127.0.0.1', () => {

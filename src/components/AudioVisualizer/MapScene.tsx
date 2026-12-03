@@ -87,6 +87,7 @@ export function MapScene({
   opticalBottomZone = 0.30,
   externalCameraState = null,
   externalCameraVersion = 0,
+  externalCameraAnimate = false,
   onCameraStateSync,
 }: {
   themeColors?: ThemeColors;
@@ -105,6 +106,7 @@ export function MapScene({
   opticalBottomZone?: number;
   externalCameraState?: CameraState | null;
   externalCameraVersion?: number;
+  externalCameraAnimate?: boolean;
   onCameraStateSync?: (state: CameraState) => void;
 }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
@@ -115,7 +117,7 @@ export function MapScene({
   const platterRotationRef = useRef(0);
   const localPointRef = useRef(new THREE.Vector3());
   const coverMatRef = useRef<CoverShaderMaterialInstance>(null);
-  const { clock, camera } = useThree();
+  const { clock, camera, gl } = useThree();
   const smoothedGroundAudioRef = useRef({
     subBass: 0,
     bass: 0,
@@ -142,12 +144,22 @@ export function MapScene({
   const controlsRef = useRef<any>(null);
   const prevFovRef = useRef<number>(45);
   const isApplyingExternalCameraRef = useRef(false);
+  const cameraGlideRafRef = useRef<number | null>(null);
 
-  // Apply parametric camera changes (including boot preset on refresh and tuner slider updates)
+  const cancelCameraGlide = () => {
+    if (cameraGlideRafRef.current !== null) {
+      window.cancelAnimationFrame(cameraGlideRafRef.current);
+      cameraGlideRafRef.current = null;
+      isApplyingExternalCameraRef.current = false;
+    }
+  };
+
+  // Apply parametric camera changes (instant on boot/sliders, smooth spherical glide on reset)
   useEffect(() => {
     if (!externalCameraState || externalCameraVersion === 0) return;
-    const applyCamera = () => {
-      isApplyingExternalCameraRef.current = true;
+    cancelCameraGlide();
+
+    const buildGoal = () => {
       const target = new THREE.Vector3(
         externalCameraState.target.x,
         externalCameraState.target.y,
@@ -164,6 +176,67 @@ export function MapScene({
         const curTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
         offset.setLength(offset.length() * (refTan / curTan));
       }
+      return { target, offset };
+    };
+
+    if (externalCameraAnimate && controlsRef.current) {
+      const startTarget = controlsRef.current.target.clone();
+      const startOffset = new THREE.Vector3().subVectors(camera.position, startTarget);
+      const startSpherical = new THREE.Spherical().setFromVector3(startOffset);
+
+      const { target: goalTarget, offset: goalOffset } = buildGoal();
+      const goalSpherical = new THREE.Spherical().setFromVector3(goalOffset);
+
+      // Wrap deltaTheta into [-PI, PI] so the camera always arcs along the shortest path
+      let deltaTheta = goalSpherical.theta - startSpherical.theta;
+      while (deltaTheta > Math.PI) deltaTheta -= Math.PI * 2;
+      while (deltaTheta < -Math.PI) deltaTheta += Math.PI * 2;
+
+      const durationMs = 680;
+      const startTime = performance.now();
+      const interpTarget = new THREE.Vector3();
+      const interpOffset = new THREE.Vector3();
+      const interpSpherical = new THREE.Spherical();
+
+      isApplyingExternalCameraRef.current = true;
+      localStorage.setItem(CAMERA_STATE_STORAGE_KEY, JSON.stringify(externalCameraState));
+
+      const step = (now: number) => {
+        const rawT = Math.min(1, (now - startTime) / durationMs);
+        // Smooth cubic ease-out
+        const ease = 1 - Math.pow(1 - rawT, 3);
+
+        interpTarget.lerpVectors(startTarget, goalTarget, ease);
+        interpSpherical.set(
+          THREE.MathUtils.lerp(startSpherical.radius, goalSpherical.radius, ease),
+          THREE.MathUtils.lerp(startSpherical.phi, goalSpherical.phi, ease),
+          startSpherical.theta + deltaTheta * ease,
+        );
+        interpOffset.setFromSpherical(interpSpherical);
+
+        camera.position.copy(interpTarget).add(interpOffset);
+        if (controlsRef.current) {
+          controlsRef.current.target.copy(interpTarget);
+          controlsRef.current.update();
+        }
+
+        if (rawT < 1) {
+          cameraGlideRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          cameraGlideRafRef.current = null;
+          window.setTimeout(() => {
+            isApplyingExternalCameraRef.current = false;
+          }, 0);
+        }
+      };
+
+      cameraGlideRafRef.current = window.requestAnimationFrame(step);
+      return () => cancelCameraGlide();
+    }
+
+    const applyCamera = () => {
+      isApplyingExternalCameraRef.current = true;
+      const { target, offset } = buildGoal();
       camera.position.copy(target).add(offset);
       if (controlsRef.current) {
         controlsRef.current.target.copy(target);
@@ -178,7 +251,133 @@ export function MapScene({
     // Re-sync once after OrbitControls finishes initial mount
     const timer = window.setTimeout(applyCamera, 30);
     return () => window.clearTimeout(timer);
-  }, [externalCameraVersion, externalCameraState, camera]);
+  }, [externalCameraVersion, externalCameraState, externalCameraAnimate, camera]);
+
+  // 3-Finger Touch Pan on mobile: drag camera + target horizontally (left/right) and vertically (up/down)
+  useEffect(() => {
+    const dom = gl.domElement;
+    if (!dom) return;
+
+    let isThreeFingerPanning = false;
+    let lastAvgX = 0;
+    let lastAvgY = 0;
+    const rightVec = new THREE.Vector3();
+    const upVec = new THREE.Vector3();
+    const panOffset = new THREE.Vector3();
+    const offsetVec = new THREE.Vector3();
+
+    const getCentroid = (touches: TouchList) => {
+      let x = 0;
+      let y = 0;
+      const count = Math.min(3, touches.length);
+      for (let i = 0; i < count; i++) {
+        x += touches[i].clientX;
+        y += touches[i].clientY;
+      }
+      return { x: x / count, y: y / count };
+    };
+
+    const endThreeFingerPan = () => {
+      if (!isThreeFingerPanning) return;
+      isThreeFingerPanning = false;
+      if (controlsRef.current) {
+        controlsRef.current.enabled = true;
+      }
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 3) {
+        cancelCameraGlide();
+        const c = getCentroid(e.touches);
+        lastAvgX = c.x;
+        lastAvgY = c.y;
+        isThreeFingerPanning = true;
+        if (controlsRef.current) {
+          controlsRef.current.enabled = false;
+        }
+      } else if (isThreeFingerPanning && e.touches.length < 3) {
+        endThreeFingerPan();
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 3 || !controlsRef.current) return;
+      if (!isThreeFingerPanning) {
+        const c = getCentroid(e.touches);
+        lastAvgX = c.x;
+        lastAvgY = c.y;
+        isThreeFingerPanning = true;
+        controlsRef.current.enabled = false;
+        return;
+      }
+
+      e.preventDefault();
+      const c = getCentroid(e.touches);
+      const dx = c.x - lastAvgX;
+      const dy = c.y - lastAvgY;
+      lastAvgX = c.x;
+      lastAvgY = c.y;
+
+      if (!(camera instanceof THREE.PerspectiveCamera)) return;
+      const target = controlsRef.current.target as THREE.Vector3;
+      const distance = camera.position.distanceTo(target);
+      const heightPx = Math.max(1, dom.clientHeight);
+      const worldPerPx = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / heightPx;
+
+      camera.updateMatrix();
+      rightVec.setFromMatrixColumn(camera.matrix, 0);
+      upVec.setFromMatrixColumn(camera.matrix, 1);
+
+      panOffset
+        .set(0, 0, 0)
+        .addScaledVector(rightVec, -dx * worldPerPx)
+        .addScaledVector(upVec, dy * worldPerPx);
+
+      const nextTargetX = THREE.MathUtils.clamp(target.x + panOffset.x, -40, 40);
+      const nextTargetY = THREE.MathUtils.clamp(target.y + panOffset.y, -25, 25);
+      const nextTargetZ = THREE.MathUtils.clamp(target.z + panOffset.z, -40, 40);
+      const appliedDx = nextTargetX - target.x;
+      const appliedDy = nextTargetY - target.y;
+      const appliedDz = nextTargetZ - target.z;
+
+      target.set(nextTargetX, nextTargetY, nextTargetZ);
+      camera.position.x += appliedDx;
+      camera.position.y += appliedDy;
+      camera.position.z += appliedDz;
+      controlsRef.current.update();
+
+      if (onCameraStateSync) {
+        offsetVec.subVectors(camera.position, target);
+        const currentTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+        const refTan = Math.tan(THREE.MathUtils.degToRad(45) / 2);
+        offsetVec.setLength(offsetVec.length() * (currentTan / refTan));
+        const normPos = target.clone().add(offsetVec);
+        onCameraStateSync({
+          position: { x: normPos.x, y: normPos.y, z: normPos.z },
+          target: { x: target.x, y: target.y, z: target.z },
+        });
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 3) {
+        endThreeFingerPan();
+      }
+    };
+
+    dom.addEventListener('touchstart', handleTouchStart, { passive: true });
+    dom.addEventListener('touchmove', handleTouchMove, { passive: false });
+    dom.addEventListener('touchend', handleTouchEnd, { passive: true });
+    dom.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+
+    return () => {
+      endThreeFingerPan();
+      dom.removeEventListener('touchstart', handleTouchStart);
+      dom.removeEventListener('touchmove', handleTouchMove);
+      dom.removeEventListener('touchend', handleTouchEnd);
+      dom.removeEventListener('touchcancel', handleTouchEnd);
+    };
+  }, [gl, camera, onCameraStateSync]);
 
   // Dolly-Zoom FOV compensation: changes perspective compression (wide <-> isometric)
   // while keeping the terrain's apparent size on screen constant.
@@ -646,7 +845,8 @@ export function MapScene({
     if (meteorMeshRef.current) {
         
         if (meteorMatRef.current) {
-            const mColor = new THREE.Color().copy(t.uWarmCore).lerp(new THREE.Color(0xffffff), 0.7);
+            const sceneLum = t.uFogColor.r * 0.299 + t.uFogColor.g * 0.587 + t.uFogColor.b * 0.114;
+            const mColor = sceneLum > 0.5 ? new THREE.Color('#14181f') : new THREE.Color('#ffffff');
             meteorMatRef.current.color.lerp(mColor, lerpSpeed);
         }
 
@@ -755,6 +955,7 @@ export function MapScene({
         makeDefault 
         enablePan={!!isPerspectiveEditMode}
         enableRotate
+        onStart={cancelCameraGlide}
         onChange={() => {
           if (isApplyingExternalCameraRef.current || !onCameraStateSync || !controlsRef.current) return;
           if (!(camera instanceof THREE.PerspectiveCamera)) return;
