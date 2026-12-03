@@ -23,6 +23,10 @@ const terrainFragmentShader = `
     uniform vec3 uWarmEdge;
     uniform vec3 uRippleColor;
     uniform float uGlowIntensity;
+    uniform float uDispersion;
+    uniform float uTopBlurZone;
+    uniform float uBottomBlurZone;
+    uniform float uEdgeSoftness;
 
     varying vec2 vUv;
     varying float vElevation;
@@ -32,6 +36,7 @@ const terrainFragmentShader = `
     varying float vRelativeY;
     varying vec2 vInstancePos;
     varying float vInstanceRandom;
+    varying float vScreenY;
 
     float random(vec2 st) {
       return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123);
@@ -135,6 +140,36 @@ const terrainFragmentShader = `
       
       finalColor += uRippleColor * vRippleAnim.x * 0.6;
       finalColor += vec3(1.0, 1.0, 1.0) * vRippleAnim.y * 1.2;
+
+      // Clean zero-ghosting depth-driven spectral color shift:
+      // 0 strictly inside the sharp middle focal band; smoothly shifts color as cubes enter top/bottom blur zones.
+      if (uDispersion > 0.001) {
+        float soft = clamp(uEdgeSoftness, 0.1, 1.0);
+        float topOuter = 1.0 - uTopBlurZone;
+        float topInner = 1.0 - uTopBlurZone * (1.0 - soft);
+        float topBlurMask = uTopBlurZone > 0.001
+          ? smoothstep(topOuter, max(topOuter + 0.005, topInner), vScreenY)
+          : 0.0;
+
+        float bottomOuter = uBottomBlurZone;
+        float bottomInner = uBottomBlurZone * (1.0 - soft);
+        float bottomBlurMask = uBottomBlurZone > 0.001
+          ? smoothstep(bottomOuter, min(bottomOuter - 0.005, bottomInner), vScreenY)
+          : 0.0;
+
+        float defocusMask = clamp(max(topBlurMask, bottomBlurMask), 0.0, 1.0);
+        if (defocusMask > 0.001) {
+          float lum = dot(finalColor, vec3(0.299, 0.587, 0.114));
+          // Preserve dark base cleanly; shift active hills, pulses, and bright glints smoothly
+          float shiftWeight = clamp(smoothstep(0.08, 0.72, lum) * 0.85 + (vRippleAnim.x + vRippleAnim.y) * 0.55 + normElevation * 0.35, 0.0, 1.0);
+          // Smooth optical target tones: far-top shifts toward cool cyan/indigo, near-bottom shifts toward warm amber/coral
+          vec3 coolTarget = vec3(lum * 0.68, lum * 0.96, lum * 1.28);
+          vec3 warmTarget = vec3(lum * 1.26, lum * 0.94, lum * 0.66);
+          vec3 spectralTarget = topBlurMask >= bottomBlurMask ? coolTarget : warmTarget;
+          float mixAmount = clamp(defocusMask * uDispersion * shiftWeight * 0.88, 0.0, 0.88);
+          finalColor = mix(finalColor, spectralTarget, mixAmount);
+        }
+      }
       
       // Aerial Perspective / Backdrop Blend
       float aerialFog = smoothstep(30.0, 65.0, vDistance);
@@ -186,6 +221,10 @@ export const MapShaderMaterial = shaderMaterial(
     uWarmEdge: new THREE.Color(1.0, 0.6, 0.0),
     uRippleColor: new THREE.Color(0.2, 0.9, 1.0),
     uGlowIntensity: 1.0,
+    uDispersion: 0.0,
+    uTopBlurZone: 0.36,
+    uBottomBlurZone: 0.30,
+    uEdgeSoftness: 0.65,
   },
   // vertex shader
   `
@@ -221,6 +260,7 @@ export const MapShaderMaterial = shaderMaterial(
     varying float vRelativeY;
     varying vec2 vInstancePos;
     varying float vInstanceRandom;
+    varying float vScreenY;
 
     // Simplex noise
     vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -364,7 +404,9 @@ export const MapShaderMaterial = shaderMaterial(
       pos.y = -0.5 + yPos * totalHeight; // Anchor bottom to local -0.5
       
       vec4 worldPosition = modelMatrix * instanceMatrix * vec4(pos, 1.0);
-      gl_Position = projectionMatrix * viewMatrix * worldPosition;
+      vec4 clipPos = projectionMatrix * viewMatrix * worldPosition;
+      vScreenY = (clipPos.y / max(clipPos.w, 0.0001)) * 0.5 + 0.5;
+      gl_Position = clipPos;
     }
   `,
   terrainFragmentShader
@@ -399,6 +441,10 @@ export const FloatingBlockShaderMaterial = shaderMaterial(
     uWarmEdge: new THREE.Color(1.0, 0.6, 0.0),
     uRippleColor: new THREE.Color(0.2, 0.9, 1.0),
     uGlowIntensity: 1.0,
+    uDispersion: 0.0,
+    uTopBlurZone: 0.36,
+    uBottomBlurZone: 0.30,
+    uEdgeSoftness: 0.65,
   },
   // vertex shader
   `

@@ -124,6 +124,10 @@ interface UIProps {
   isPerspectiveEditMode?: boolean;
   onPerspectiveEditModeChange?: (mode: boolean) => void;
   onResetCamera?: () => void;
+  tiltShiftDepth?: number;
+  onTiltShiftDepthChange?: (value: number) => void;
+  onToggleOpticalTuner?: () => void;
+  opticalTunerActive?: boolean;
 }
 
 type OptionsTab = 'Pulse' | 'Meteor' | 'FloatingBlocks' | 'GroundEq' | 'Color' | 'Audio' | 'Account' | 'Lyrics' | 'Display';
@@ -307,7 +311,7 @@ function loadStoredTriggerSettings() {
 
 loadStoredTriggerSettings();
 
-export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, themeRotation, groundEqSettings, onThemeChange, onCustomThemesChange, onThemeRotationChange, onGroundEqSettingsChange, lyricsSettings, onLyricsSettingsChange, globalSceneSettings, onGlobalSceneSettingsChange, onCurrentSongChange, onCurrentLyricsChange, onLyricsVisibilityChange, onCoverVisibilityChange, isPerspectiveEditMode, onPerspectiveEditModeChange, onResetCamera }: UIProps) {
+export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, themeRotation, groundEqSettings, onThemeChange, onCustomThemesChange, onThemeRotationChange, onGroundEqSettingsChange, lyricsSettings, onLyricsSettingsChange, globalSceneSettings, onGlobalSceneSettingsChange, onCurrentSongChange, onCurrentLyricsChange, onLyricsVisibilityChange, onCoverVisibilityChange, isPerspectiveEditMode, onPerspectiveEditModeChange, onResetCamera, tiltShiftDepth = 0, onTiltShiftDepthChange, onToggleOpticalTuner, opticalTunerActive = false }: UIProps) {
   const lang = useLanguage();
   const {
     updateStatus,
@@ -339,6 +343,7 @@ export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, th
   const [isPlaying, setIsPlaying] = useState(false);
   const [trackName, setTrackName] = useState<string>('No track selected');
   const [lyricsText, setLyricsText] = useState<string>('');
+  const [translatedLyricsText, setTranslatedLyricsText] = useState<string>('');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(() => {
@@ -1187,6 +1192,7 @@ export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, th
     setCurrentCover(song.cover || '');
     setTrackName(`${song.artist ? `${song.artist} - ` : ''}${song.name}`);
     setLyricsText('');
+    setTranslatedLyricsText('');
     setSearchStatus(t('ui.text.64', lang));
     const provider = song.provider || 'netease';
     const requestCookie = provider === 'netease' && isNeteaseCookieValid ? neteaseCookie : '';
@@ -1204,6 +1210,7 @@ export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, th
           song, playbackQualitySettings, requestCookie, requestQQCookie,
         );
         setLyricsText(lyricData.lyric || lyricData.tlyric || lyricData.qrc || '');
+        setTranslatedLyricsText(lyricData.lyric ? (lyricData.translatedLyric || lyricData.tlyric || '') : '');
 
         if (!urlData.url) {
           setSearchStatus(urlData.message || t('ui.text.65', lang));
@@ -1224,6 +1231,7 @@ export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, th
       );
       const lyric = lyricData.lyric || lyricData.translatedLyric || '';
       setLyricsText(lyric);
+      setTranslatedLyricsText(lyricData.lyric ? (lyricData.translatedLyric || lyricData.tlyric || '') : '');
 
       if (!urlData.url) {
         setSearchStatus(t('ui.text.66', lang));
@@ -1273,9 +1281,11 @@ export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, th
     try {
       const { data: lyricData } = await loadSongLyrics(song, requestCookie, requestQQCookie);
       setLyricsText(lyricData.lyric || lyricData.translatedLyric || lyricData.tlyric || lyricData.qrc || '');
+      setTranslatedLyricsText(lyricData.lyric ? (lyricData.translatedLyric || lyricData.tlyric || '') : '');
     } catch (error) {
       console.warn('Unable to restore last played lyrics:', error);
       setLyricsText('');
+      setTranslatedLyricsText('');
     }
   };
 
@@ -2542,9 +2552,16 @@ export function UI({ theme, resolvedTheme, customThemes, activeCustomThemeId, th
       {trackName !== 'No track selected' && lyricsText && (
         <LyricsDisplay
           lrcText={lyricsText}
+          translatedLrcText={translatedLyricsText}
           currentTime={currentTime}
           isPlaying={isPlaying && displaySettings.showLyrics}
           accentHex={accentHex}
+          isLightScene={
+            resolvedTheme.uFogColor.r * 0.299 +
+              resolvedTheme.uFogColor.g * 0.587 +
+              resolvedTheme.uFogColor.b * 0.114 >
+            0.5
+          }
           lyricsSettings={{ ...currentStyleConfig, style: lyricsSettings.style }}
         />
       )}
@@ -3047,7 +3064,7 @@ function OptionsPanel({
               <div className="bg-white/[0.02] border border-white/5 rounded-sm p-4 flex flex-col gap-5">
                 <div>
                   <div className="text-[12px] uppercase tracking-[0.15em] text-white/70 mb-3">{t('ui.text.131', lang)}</div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                      <button
                         className="px-4 py-2 text-[11px] uppercase tracking-widest rounded-sm border transition-colors"
                         style={lyricsSettings.style === 'songyancai' ? activeControlStyle(accentHex) : { borderColor: 'rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.5)' }}
@@ -3066,10 +3083,32 @@ function OptionsPanel({
                         onClick={() => onLyricsSettingsChange({ ...lyricsSettings, style: 'spatial-wall' })}
                      >
                         {t('ui.text.134', lang)}</button>
+                     <button
+                        className="px-4 py-2 text-[11px] uppercase tracking-widest rounded-sm border transition-colors"
+                        style={lyricsSettings.style === 'title-card' ? activeControlStyle(accentHex) : { borderColor: 'rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.5)' }}
+                        onClick={() => onLyricsSettingsChange({ ...lyricsSettings, style: 'title-card' })}
+                     >
+                        {lang === 'zh' ? '电影片头字' : 'Title Card'}</button>
+                     <button
+                        className="px-4 py-2 text-[11px] uppercase tracking-widest rounded-sm border transition-colors"
+                        style={lyricsSettings.style === 'focus-plane' ? activeControlStyle(accentHex) : { borderColor: 'rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.5)' }}
+                        onClick={() => onLyricsSettingsChange({ ...lyricsSettings, style: 'focus-plane' })}
+                     >
+                        {lang === 'zh' ? '双层景深' : 'Focus Plane'}</button>
+                     <button
+                        className="px-4 py-2 text-[11px] uppercase tracking-widest rounded-sm border transition-colors"
+                        style={lyricsSettings.style === 'editorial-margin' ? activeControlStyle(accentHex) : { borderColor: 'rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.5)' }}
+                        onClick={() => onLyricsSettingsChange({ ...lyricsSettings, style: 'editorial-margin' })}
+                     >
+                        {lang === 'zh' ? '画册题跋' : 'Editorial'}</button>
                   </div>
                 </div>
 
-                {(lyricsSettings.style === 'dynamic-bounce' || lyricsSettings.style === 'spatial-wall') && (
+                {(lyricsSettings.style === 'dynamic-bounce' ||
+                  lyricsSettings.style === 'spatial-wall' ||
+                  lyricsSettings.style === 'title-card' ||
+                  lyricsSettings.style === 'focus-plane' ||
+                  lyricsSettings.style === 'editorial-margin') && (
                    <>
                       <div className="h-[1px] bg-white/5 w-full"></div>
                       <div className="grid grid-cols-2 gap-8">

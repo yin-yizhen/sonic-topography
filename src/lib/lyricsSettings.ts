@@ -1,7 +1,15 @@
 export type LyricsPosition = 'top-left' | 'top-center' | 'top-right' | 'center-left' | 'center' | 'center-right' | 'bottom-left' | 'bottom-center' | 'bottom-right';
 export type LyricsTriggerBand = 'subBass' | 'bass' | 'lowMid' | 'mid' | 'highMid' | 'presence' | 'brilliance' | 'air';
 export type LyricsFontFamily = 'serif' | 'sans-serif';
-export type LyricsStyleType = 'songyancai' | 'dynamic-bounce' | 'spatial-wall';
+export type LyricsTranslationMode = 'bilingual' | 'original' | 'translation';
+export type LyricsTextAlign = 'left' | 'center' | 'right';
+export type LyricsStyleType =
+  | 'songyancai'
+  | 'dynamic-bounce'
+  | 'spatial-wall'
+  | 'title-card'
+  | 'focus-plane'
+  | 'editorial-margin';
 import { clampMaxCharsPerLine } from './lyricLineWrapping';
 
 export const MAX_CHARS_PER_LINE_MIN = 8;
@@ -10,11 +18,23 @@ export const DEFAULT_MAX_CHARS_PER_LINE = 24;
 export const SPATIAL_ORBIT_OFFSET_MIN = -180;
 export const SPATIAL_ORBIT_OFFSET_MAX = 180;
 export const DEFAULT_SPATIAL_ORBIT_OFFSET = 0;
+export const LYRIC_LINE_GAP_MIN = -40;
+export const LYRIC_LINE_GAP_MAX = 120;
+export const DEFAULT_LYRIC_LINE_GAP = 18;
+export const LYRIC_TRANSLATION_GAP_MIN = -20;
+export const LYRIC_TRANSLATION_GAP_MAX = 40;
+export const DEFAULT_LYRIC_TRANSLATION_GAP = 4;
 
 export interface LyricStyleConfig {
   activeFontSize: number;
   inactiveFontSize: number;
   maxCharsPerLine: number;
+  lineGap: number;
+  translationMode: LyricsTranslationMode;
+  translationGap: number;
+  posX: number; // 0 - 100 %
+  posY: number; // 0 - 100 %
+  textAlign: LyricsTextAlign;
   fontColor: string;
   glowColor: string;
   followThemeGlow: boolean;
@@ -31,12 +51,21 @@ export interface LyricsSettings {
   songyancai: LyricStyleConfig;
   'dynamic-bounce': LyricStyleConfig;
   'spatial-wall': LyricStyleConfig;
+  'title-card': LyricStyleConfig;
+  'focus-plane': LyricStyleConfig;
+  'editorial-margin': LyricStyleConfig;
 }
 
 export const DEFAULT_STYLE_CONFIG: LyricStyleConfig = {
   activeFontSize: 32,
   inactiveFontSize: 18,
   maxCharsPerLine: DEFAULT_MAX_CHARS_PER_LINE,
+  lineGap: DEFAULT_LYRIC_LINE_GAP,
+  translationMode: 'bilingual',
+  translationGap: DEFAULT_LYRIC_TRANSLATION_GAP,
+  posX: 50,
+  posY: 22,
+  textAlign: 'center',
   fontColor: '#ffffff',
   glowColor: '#00ffff',
   followThemeGlow: true,
@@ -75,6 +104,39 @@ export const DEFAULT_LYRICS_SETTINGS: LyricsSettings = {
     fontFamily: 'sans-serif',
     spatialOrbitOffset: -38,
   },
+  'title-card': {
+    ...DEFAULT_STYLE_CONFIG,
+    activeFontSize: 26,
+    inactiveFontSize: 16,
+    maxCharsPerLine: 32,
+    position: 'top-left',
+    posX: 8,
+    posY: 16,
+    textAlign: 'left',
+    fontFamily: 'sans-serif',
+  },
+  'focus-plane': {
+    ...DEFAULT_STYLE_CONFIG,
+    activeFontSize: 28,
+    inactiveFontSize: 17,
+    maxCharsPerLine: 30,
+    position: 'top-center',
+    posX: 50,
+    posY: 22,
+    textAlign: 'center',
+    fontFamily: 'serif',
+  },
+  'editorial-margin': {
+    ...DEFAULT_STYLE_CONFIG,
+    activeFontSize: 24,
+    inactiveFontSize: 16,
+    maxCharsPerLine: 22,
+    position: 'top-left',
+    posX: 8,
+    posY: 18,
+    textAlign: 'left',
+    fontFamily: 'serif',
+  },
 };
 
 const STORAGE_KEY = 'sonic_topography_lyrics_settings';
@@ -89,6 +151,32 @@ function normalizeStyleConfig(value: any, fallback: LyricStyleConfig = DEFAULT_S
       MAX_CHARS_PER_LINE_MAX,
       fallback.maxCharsPerLine,
     ),
+    lineGap: Math.max(
+      LYRIC_LINE_GAP_MIN,
+      Math.min(
+        LYRIC_LINE_GAP_MAX,
+        Number.isFinite(Number(value?.lineGap)) ? Math.round(Number(value.lineGap)) : fallback.lineGap,
+      ),
+    ),
+    translationMode:
+      value?.translationMode === 'bilingual' ||
+      value?.translationMode === 'original' ||
+      value?.translationMode === 'translation'
+        ? value.translationMode
+        : fallback.translationMode,
+    translationGap: Math.max(
+      LYRIC_TRANSLATION_GAP_MIN,
+      Math.min(
+        LYRIC_TRANSLATION_GAP_MAX,
+        Number.isFinite(Number(value?.translationGap)) ? Math.round(Number(value.translationGap)) : fallback.translationGap,
+      ),
+    ),
+    posX: Math.max(0, Math.min(100, Number.isFinite(Number(value?.posX)) ? Number(value.posX) : fallback.posX)),
+    posY: Math.max(0, Math.min(100, Number.isFinite(Number(value?.posY)) ? Number(value.posY) : fallback.posY)),
+    textAlign:
+      value?.textAlign === 'left' || value?.textAlign === 'center' || value?.textAlign === 'right'
+        ? value.textAlign
+        : fallback.textAlign,
     fontColor: value?.fontColor ?? fallback.fontColor,
     glowColor: value?.glowColor ?? fallback.glowColor,
     followThemeGlow: value?.followThemeGlow ?? fallback.followThemeGlow,
@@ -118,6 +206,9 @@ export function normalizeLyricsSettings(value: any): LyricsSettings {
       songyancai: { ...oldConfig },
       'dynamic-bounce': { ...oldConfig },
       'spatial-wall': { ...oldConfig },
+      'title-card': { ...DEFAULT_LYRICS_SETTINGS['title-card'] },
+      'focus-plane': { ...DEFAULT_LYRICS_SETTINGS['focus-plane'] },
+      'editorial-margin': { ...DEFAULT_LYRICS_SETTINGS['editorial-margin'] },
     };
   }
 
@@ -126,6 +217,9 @@ export function normalizeLyricsSettings(value: any): LyricsSettings {
     songyancai: normalizeStyleConfig(parsed.songyancai, DEFAULT_LYRICS_SETTINGS.songyancai),
     'dynamic-bounce': normalizeStyleConfig(parsed['dynamic-bounce'], DEFAULT_LYRICS_SETTINGS['dynamic-bounce']),
     'spatial-wall': normalizeStyleConfig(parsed['spatial-wall'], DEFAULT_LYRICS_SETTINGS['spatial-wall']),
+    'title-card': normalizeStyleConfig(parsed['title-card'], DEFAULT_LYRICS_SETTINGS['title-card']),
+    'focus-plane': normalizeStyleConfig(parsed['focus-plane'], DEFAULT_LYRICS_SETTINGS['focus-plane']),
+    'editorial-margin': normalizeStyleConfig(parsed['editorial-margin'], DEFAULT_LYRICS_SETTINGS['editorial-margin']),
   };
 }
 

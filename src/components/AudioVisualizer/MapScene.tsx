@@ -55,6 +55,10 @@ type MapShaderMaterialInstance = THREE.ShaderMaterial & {
   uWarmEdge: THREE.Color;
   uRippleColor: THREE.Color;
   uGlowIntensity: number;
+  uDispersion: number;
+  uTopBlurZone: number;
+  uBottomBlurZone: number;
+  uEdgeSoftness: number;
 };
 
 type CoverShaderMaterialInstance = THREE.ShaderMaterial & {
@@ -76,6 +80,11 @@ export function MapScene({
   lyricsVisible = true,
   isPerspectiveEditMode = false,
   resetCameraTrigger = 0,
+  cameraFov = 45,
+  opticalDispersion = 0,
+  opticalTopZone = 0.36,
+  opticalBottomZone = 0.30,
+  opticalEdgeSoftness = 0.65,
 }: {
   themeColors?: ThemeColors;
   groundEqSettings?: StoredGroundEqSettings;
@@ -86,6 +95,11 @@ export function MapScene({
   lyricsVisible?: boolean;
   isPerspectiveEditMode?: boolean;
   resetCameraTrigger?: number;
+  cameraFov?: number;
+  opticalDispersion?: number;
+  opticalTopZone?: number;
+  opticalBottomZone?: number;
+  opticalEdgeSoftness?: number;
 }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const materialRef = useRef<MapShaderMaterialInstance>(null);
@@ -120,6 +134,43 @@ export function MapScene({
   const floatingBlockSpeed = Math.max(0, Math.min(100, groundEqSettings.floatingBlockSpeed ?? DEFAULT_FLOATING_BLOCK_SPEED));
 
   const controlsRef = useRef<any>(null);
+  const prevFovRef = useRef<number>(45);
+
+  // Dolly-Zoom FOV compensation: changes perspective compression (wide <-> isometric)
+  // while keeping the terrain's apparent size on screen constant.
+  useEffect(() => {
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const targetFov = Math.max(20, Math.min(55, cameraFov));
+      const prevFov = prevFovRef.current;
+      if (Math.abs(camera.fov - targetFov) > 0.01) {
+        const target = controlsRef.current
+          ? controlsRef.current.target
+          : new THREE.Vector3(
+              DEFAULT_CAMERA_STATE.target.x,
+              DEFAULT_CAMERA_STATE.target.y,
+              DEFAULT_CAMERA_STATE.target.z,
+            );
+        const offset = new THREE.Vector3().subVectors(camera.position, target);
+        const oldDist = offset.length();
+        if (oldDist > 0.001) {
+          const oldTan = Math.tan(THREE.MathUtils.degToRad(prevFov) / 2);
+          const newTan = Math.tan(THREE.MathUtils.degToRad(targetFov) / 2);
+          const newDist = oldDist * (oldTan / newTan);
+          offset.setLength(newDist);
+          camera.position.copy(target).add(offset);
+          if (fogRef.current) {
+            const deltaDist = newDist - oldDist;
+            fogRef.current.near = Math.max(10, fogRef.current.near + deltaDist);
+            fogRef.current.far = Math.max(50, fogRef.current.far + deltaDist);
+          }
+        }
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+        controlsRef.current?.update();
+        prevFovRef.current = targetFov;
+      }
+    }
+  }, [camera, cameraFov]);
   
   const [coverTexture, setCoverTexture] = useState<THREE.Texture | null>(null);
 
@@ -163,13 +214,23 @@ export function MapScene({
       }
     }, 0);
 
-    const saveState = () => {
-      if (controlsRef.current && camera) {
+    const saveNormalizedCamera = () => {
+      if (controlsRef.current && camera instanceof THREE.PerspectiveCamera) {
+        const target = controlsRef.current.target;
+        const offset = new THREE.Vector3().subVectors(camera.position, target);
+        const currentTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+        const refTan = Math.tan(THREE.MathUtils.degToRad(45) / 2);
+        offset.setLength(offset.length() * (currentTan / refTan));
+        const normalizedPos = new THREE.Vector3().copy(target).add(offset);
         localStorage.setItem(CAMERA_STATE_STORAGE_KEY, JSON.stringify({
-          position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
-          target: { x: controlsRef.current.target.x, y: controlsRef.current.target.y, z: controlsRef.current.target.z }
+          position: { x: normalizedPos.x, y: normalizedPos.y, z: normalizedPos.z },
+          target: { x: target.x, y: target.y, z: target.z }
         }));
       }
+    };
+
+    const saveState = () => {
+      saveNormalizedCamera();
     };
 
     window.addEventListener('beforeunload', saveState);
@@ -182,10 +243,16 @@ export function MapScene({
 
   // Save camera when exiting edit mode
   useEffect(() => {
-    if (!isPerspectiveEditMode && controlsRef.current && camera) {
+    if (!isPerspectiveEditMode && controlsRef.current && camera instanceof THREE.PerspectiveCamera) {
+      const target = controlsRef.current.target;
+      const offset = new THREE.Vector3().subVectors(camera.position, target);
+      const currentTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+      const refTan = Math.tan(THREE.MathUtils.degToRad(45) / 2);
+      offset.setLength(offset.length() * (currentTan / refTan));
+      const normalizedPos = new THREE.Vector3().copy(target).add(offset);
       localStorage.setItem(CAMERA_STATE_STORAGE_KEY, JSON.stringify({
-        position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
-        target: { x: controlsRef.current.target.x, y: controlsRef.current.target.y, z: controlsRef.current.target.z }
+        position: { x: normalizedPos.x, y: normalizedPos.y, z: normalizedPos.z },
+        target: { x: target.x, y: target.y, z: target.z }
       }));
     }
   }, [isPerspectiveEditMode, camera]);
@@ -195,6 +262,14 @@ export function MapScene({
     if (resetCameraTrigger > 0 && controlsRef.current) {
       controlsRef.current.target.set(DEFAULT_CAMERA_STATE.target.x, DEFAULT_CAMERA_STATE.target.y, DEFAULT_CAMERA_STATE.target.z);
       camera.position.set(DEFAULT_CAMERA_STATE.position.x, DEFAULT_CAMERA_STATE.position.y, DEFAULT_CAMERA_STATE.position.z);
+      if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - 45) > 0.01) {
+        const target = controlsRef.current.target;
+        const offset = new THREE.Vector3().subVectors(camera.position, target);
+        const refTan = Math.tan(THREE.MathUtils.degToRad(45) / 2);
+        const curTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+        offset.setLength(offset.length() * (refTan / curTan));
+        camera.position.copy(target).add(offset);
+      }
       controlsRef.current.update();
       localStorage.removeItem(CAMERA_STATE_STORAGE_KEY);
     }
@@ -424,6 +499,10 @@ export function MapScene({
     mat.uWarmEdge.lerp(t.uWarmEdge, lerpSpeed);
     mat.uRippleColor.lerp(t.uRippleColor, lerpSpeed);
     mat.uGlowIntensity = THREE.MathUtils.lerp(mat.uGlowIntensity, t.uGlowIntensity, lerpSpeed);
+    mat.uDispersion = THREE.MathUtils.lerp(mat.uDispersion ?? 0, opticalDispersion, lerpSpeed);
+    mat.uTopBlurZone = THREE.MathUtils.lerp(mat.uTopBlurZone ?? 0.36, opticalTopZone, lerpSpeed);
+    mat.uBottomBlurZone = THREE.MathUtils.lerp(mat.uBottomBlurZone ?? 0.30, opticalBottomZone, lerpSpeed);
+    mat.uEdgeSoftness = THREE.MathUtils.lerp(mat.uEdgeSoftness ?? 0.65, opticalEdgeSoftness, lerpSpeed);
 
     if (fogRef.current) {
         fogRef.current.color.lerp(t.uBaseColor1, lerpSpeed);
@@ -637,7 +716,7 @@ export function MapScene({
           TWO: THREE.TOUCH.DOLLY_ROTATE,
         }}
         minDistance={5}
-        maxDistance={120}
+        maxDistance={320}
         maxPolarAngle={Math.PI / 2 - 0.1}
       />
 

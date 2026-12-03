@@ -1,6 +1,7 @@
 import { Canvas } from '@react-three/fiber';
 import { UI } from './components/UI/UI';
 import { MapScene } from './components/AudioVisualizer/MapScene';
+import { PrismDispersionPass } from './components/AudioVisualizer/PrismDispersionPass';
 import { AudioDebugger } from './components/AudioDebugger/AudioDebugger';
 import { useEffect, useState } from 'react';
 import { readGroundEqSettingsStorage, writeGroundEqSettingsStorage, type StoredGroundEqSettings } from './lib/groundEqSettings';
@@ -27,6 +28,12 @@ import {
   type ThemeRotationSettings,
 } from './lib/themes';
 import { readLyricsSettingsStorage, writeLyricsSettingsStorage, type LyricsSettings } from './lib/lyricsSettings';
+import {
+  readOpticalTunerStorage,
+  writeOpticalTunerStorage,
+  type OpticalTunerSettings,
+} from './lib/opticalTunerSettings';
+import { OpticalTunerPanel } from './components/UI/OpticalTunerPanel';
 
 function readInitialCustomThemeState() {
   const presets = readCustomThemeStorage();
@@ -54,6 +61,34 @@ export default function App() {
 
   // Track current song to pass cover to 3D scene
   const [currentSong, setCurrentSong] = useState<any | null>(null);
+  const [opticalTuner, setOpticalTuner] = useState<OpticalTunerSettings>(readOpticalTunerStorage);
+  const [showOpticalTuner, setShowOpticalTuner] = useState(false);
+
+  const updateOpticalTuner = (next: OpticalTunerSettings) => {
+    setOpticalTuner(next);
+    writeOpticalTunerStorage(next);
+  };
+
+  // Derive a 0-100 summary value for the compact bottom bar slider
+  const quickTiltShiftDepth = opticalTuner.enabled
+    ? Math.round(Math.max(0, Math.min(100, ((45 - opticalTuner.fov) / 21) * 100)))
+    : 0;
+
+  const handleQuickTiltShiftChange = (value: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(value)));
+    if (clamped === 0) {
+      updateOpticalTuner({ ...opticalTuner, enabled: false, fov: 45 });
+    } else {
+      const ratio = clamped / 100;
+      updateOpticalTuner({
+        ...opticalTuner,
+        enabled: true,
+        fov: Math.round(45 - ratio * 21),
+        topBlur: Number((ratio * 14).toFixed(1)),
+        bottomBlur: Number((ratio * 15).toFixed(1)),
+      });
+    }
+  };
 
   const [isPerspectiveEditMode, setIsPerspectiveEditMode] = useState(false);
   const [resetCameraTrigger, setResetCameraTrigger] = useState(0);
@@ -133,8 +168,15 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
       if (e.key === '`' || e.key === '~') {
         setShowDebugger((prev) => !prev);
+      } else if (e.key === '\\' || e.key === '、' || e.code === 'Backslash') {
+        e.preventDefault();
+        setShowOpticalTuner((prev) => !prev);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -143,6 +185,15 @@ export default function App() {
 
   // Convert THREE.Color to css strings
   const backdropColor = `#${resolvedTheme.uFogColor.getHexString()}`;
+  const accentHex = `#${resolvedTheme.uRippleColor.getHexString()}`;
+  const activeCameraFov = opticalTuner.enabled ? opticalTuner.fov : 45;
+  const softFactor = opticalTuner.edgeSoftness / 100;
+  const topFeatherStart = (opticalTuner.topSize * (1 - softFactor)).toFixed(1);
+  const topDeepEnd = (opticalTuner.topSize * 0.68).toFixed(1);
+  const topDeepStart = (opticalTuner.topSize * 0.68 * (1 - softFactor) * 0.6).toFixed(1);
+  const bottomFeatherStart = (opticalTuner.bottomSize * (1 - softFactor)).toFixed(1);
+  const bottomDeepEnd = (opticalTuner.bottomSize * 0.68).toFixed(1);
+  const bottomDeepStart = (opticalTuner.bottomSize * 0.68 * (1 - softFactor) * 0.6).toFixed(1);
 
   return (
     <div className="relative min-h-[100dvh] w-screen overflow-hidden text-[#94a3b8] font-sans selection:bg-blue-500/30 transition-colors duration-1000" style={{ backgroundColor: backdropColor }}>
@@ -168,6 +219,10 @@ export default function App() {
         isPerspectiveEditMode={isPerspectiveEditMode}
         onPerspectiveEditModeChange={setIsPerspectiveEditMode}
         onResetCamera={() => setResetCameraTrigger(prev => prev + 1)}
+        tiltShiftDepth={quickTiltShiftDepth}
+        onTiltShiftDepthChange={handleQuickTiltShiftChange}
+        onToggleOpticalTuner={() => setShowOpticalTuner((prev) => !prev)}
+        opticalTunerActive={opticalTuner.enabled || showOpticalTuner}
       />
       <div className="absolute inset-0 z-0">
         <Canvas camera={{ position: DEFAULT_CAMERA_POSITION, fov: 45 }}>
@@ -181,9 +236,105 @@ export default function App() {
             lyricsVisible={lyricsVisible}
             isPerspectiveEditMode={isPerspectiveEditMode}
             resetCameraTrigger={resetCameraTrigger}
+            cameraFov={activeCameraFov}
+            opticalDispersion={0}
+            opticalTopZone={opticalTuner.enabled ? opticalTuner.topSize / 100 : 0}
+            opticalBottomZone={opticalTuner.enabled ? opticalTuner.bottomSize / 100 : 0}
+            opticalEdgeSoftness={opticalTuner.edgeSoftness / 100}
+          />
+          <PrismDispersionPass
+            enabled={opticalTuner.enabled}
+            dispersion={opticalTuner.dispersion / 100}
+            dispersionZone={opticalTuner.dispersionZone / 100}
+            topBlurZone={opticalTuner.topSize / 100}
+            bottomBlurZone={opticalTuner.bottomSize / 100}
           />
         </Canvas>
+        {opticalTuner.enabled && (
+          <>
+            {/* Layer 1 (z-1): Pure 1D Tilt-Shift Blur ONLY — isolated from blend modes so Chromium never drops backdrop-filter */}
+            <div className="pointer-events-none absolute inset-0 z-[1]" aria-hidden="true">
+              {opticalTuner.topBlur > 0 && opticalTuner.topSize > 0 && (
+                <>
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      backdropFilter: `blur(${(opticalTuner.topBlur * 0.45).toFixed(2)}px)`,
+                      WebkitBackdropFilter: `blur(${(opticalTuner.topBlur * 0.45).toFixed(2)}px)`,
+                      maskImage: `linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.8) ${topFeatherStart}%, rgba(0,0,0,0) ${opticalTuner.topSize}%)`,
+                      WebkitMaskImage: `linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.8) ${topFeatherStart}%, rgba(0,0,0,0) ${opticalTuner.topSize}%)`,
+                    }}
+                  />
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      backdropFilter: `blur(${opticalTuner.topBlur.toFixed(2)}px)`,
+                      WebkitBackdropFilter: `blur(${opticalTuner.topBlur.toFixed(2)}px)`,
+                      maskImage: `linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) ${topDeepStart}%, rgba(0,0,0,0) ${topDeepEnd}%)`,
+                      WebkitMaskImage: `linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) ${topDeepStart}%, rgba(0,0,0,0) ${topDeepEnd}%)`,
+                    }}
+                  />
+                </>
+              )}
+              {opticalTuner.bottomBlur > 0 && opticalTuner.bottomSize > 0 && (
+                <>
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      backdropFilter: `blur(${(opticalTuner.bottomBlur * 0.45).toFixed(2)}px)`,
+                      WebkitBackdropFilter: `blur(${(opticalTuner.bottomBlur * 0.45).toFixed(2)}px)`,
+                      maskImage: `linear-gradient(to top, rgba(0,0,0,1) 0%, rgba(0,0,0,0.8) ${bottomFeatherStart}%, rgba(0,0,0,0) ${opticalTuner.bottomSize}%)`,
+                      WebkitMaskImage: `linear-gradient(to top, rgba(0,0,0,1) 0%, rgba(0,0,0,0.8) ${bottomFeatherStart}%, rgba(0,0,0,0) ${opticalTuner.bottomSize}%)`,
+                    }}
+                  />
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      backdropFilter: `blur(${opticalTuner.bottomBlur.toFixed(2)}px)`,
+                      WebkitBackdropFilter: `blur(${opticalTuner.bottomBlur.toFixed(2)}px)`,
+                      maskImage: `linear-gradient(to top, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) ${bottomDeepStart}%, rgba(0,0,0,0) ${bottomDeepEnd}%)`,
+                      WebkitMaskImage: `linear-gradient(to top, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) ${bottomDeepStart}%, rgba(0,0,0,0) ${bottomDeepEnd}%)`,
+                    }}
+                  />
+                </>
+              )}
+            </div>
+
+            {/* Layer 2 (z-2): Pure non-backdrop optical finishes (Vignette, Film Grain) */}
+            <div className="pointer-events-none absolute inset-0 z-[2]" aria-hidden="true">
+              {opticalTuner.vignette > 0 && (
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background: `radial-gradient(ellipse 75% 68% at 50% 48%, transparent 45%, rgba(0, 0, 0, ${(opticalTuner.vignette / 100).toFixed(2)}) 100%)`,
+                  }}
+                />
+              )}
+              {opticalTuner.grain > 0 && (
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    opacity: Number((opticalTuner.grain / 100).toFixed(3)),
+                    backgroundRepeat: 'repeat',
+                    backgroundSize: '160px 160px',
+                    backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E")`,
+                  }}
+                />
+              )}
+            </div>
+          </>
+        )}
       </div>
+      {showOpticalTuner && (
+        <OpticalTunerPanel
+          settings={opticalTuner}
+          accentHex={accentHex}
+          lyricsSettings={lyricsSettings}
+          onLyricsSettingsChange={updateLyricsSettings}
+          onChange={updateOpticalTuner}
+          onClose={() => setShowOpticalTuner(false)}
+        />
+      )}
       {showDebugger && <AudioDebugger onClose={() => setShowDebugger(false)} />}
     </div>
   );
