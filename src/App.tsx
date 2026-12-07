@@ -2,7 +2,7 @@ import { Canvas } from '@react-three/fiber';
 import { UI } from './components/UI/UI';
 import { MapScene } from './components/AudioVisualizer/MapScene';
 import { AudioDebugger } from './components/AudioDebugger/AudioDebugger';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { readGroundEqSettingsStorage, writeGroundEqSettingsStorage, type StoredGroundEqSettings } from './lib/groundEqSettings';
 import {
   CAMERA_STATE_STORAGE_KEY,
@@ -115,7 +115,6 @@ export default function App() {
   const updateOpticalTuner = (next: OpticalTunerSettings) => {
     setOpticalTuner(next);
     writeOpticalTunerStorage(next);
-    pushLiveTunerState({ optical: next });
   };
 
   // Derive a 0-100 summary value for the compact bottom bar slider
@@ -155,7 +154,6 @@ export default function App() {
     setExternalCameraAnimate(false);
     setExternalCameraState(cameraParamsToState(next));
     setExternalCameraVersion((v) => v + 1);
-    pushLiveTunerState({ camera: next });
   };
 
   const handleCameraStateSync = (state: CameraState) => {
@@ -184,9 +182,6 @@ export default function App() {
 
   const updateGlobalSceneSettings = (patch: { rotationSpeed?: number }) => {
     setGlobalSceneSettings(prev => ({ ...prev, ...patch }));
-    if (typeof patch.rotationSpeed === 'number') {
-      pushLiveTunerState({ rotationSpeed: patch.rotationSpeed });
-    }
   };
 
   const [dayNightMode, setDayNightMode] = useState<DayNightMode>('day');
@@ -225,120 +220,9 @@ export default function App() {
     writeActiveThemeStorage(themeId);
   };
 
-  const liveSyncClientIdRef = useRef(`client-${Math.random().toString(36).slice(2, 10)}`);
-  const livePushTimerRef = useRef<number | null>(null);
-  const lastSyncedTsRef = useRef<number>(0);
-  const lastRemoteCameraJsonRef = useRef<string>(JSON.stringify(DEFAULT_TUNED_CAMERA_PARAMS));
-  const latestLocalTunerRef = useRef({
-    optical: opticalTuner,
-    lyrics: lyricsSettings,
-    camera: cameraParams,
-    rotationSpeed: globalSceneSettings.rotationSpeed,
-    dayNightMode,
-    groundEq: groundEqSettings,
-  });
-  latestLocalTunerRef.current = {
-    optical: opticalTuner,
-    lyrics: lyricsSettings,
-    camera: cameraParams,
-    rotationSpeed: globalSceneSettings.rotationSpeed,
-    dayNightMode,
-    groundEq: groundEqSettings,
-  };
-
-  const pushLiveTunerState = (override?: Partial<typeof latestLocalTunerRef.current>) => {
-    const nextPayload = {
-      ...latestLocalTunerRef.current,
-      ...override,
-    };
-    latestLocalTunerRef.current = nextPayload;
-    if (livePushTimerRef.current !== null) {
-      window.clearTimeout(livePushTimerRef.current);
-    }
-    livePushTimerRef.current = window.setTimeout(() => {
-      livePushTimerRef.current = null;
-      fetch('/api/live-tuner', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          senderId: liveSyncClientIdRef.current,
-          state: latestLocalTunerRef.current,
-        }),
-      })
-        .then((r) => r.json())
-        .then((d) => {
-          if (typeof d?.ts === 'number') {
-            lastSyncedTsRef.current = Math.max(lastSyncedTsRef.current, d.ts);
-          }
-        })
-        .catch(() => {});
-    }, 120);
-  };
-
-  // Lightweight 1s poll for desktop -> phone live tuning (never blocks mobile Safari/Cloudflare connection pool)
-  useEffect(() => {
-    let active = true;
-    let inFlight = false;
-    const poll = async () => {
-      if (!active || inFlight || document.hidden) return;
-      inFlight = true;
-      try {
-        const res = await fetch(`/api/live-tuner?since=${lastSyncedTsRef.current}`);
-        if (!res.ok) return;
-        const msg = await res.json();
-        if (!msg?.changed || !msg.state) return;
-        if (typeof msg.ts === 'number') {
-          lastSyncedTsRef.current = Math.max(lastSyncedTsRef.current, msg.ts);
-        }
-        if (msg.senderId === liveSyncClientIdRef.current) return;
-        const s = msg.state;
-        if (s.optical) {
-          setOpticalTuner(s.optical);
-        }
-        if (s.lyrics) {
-          setLyricsSettings(s.lyrics);
-        }
-        if (typeof s.rotationSpeed === 'number') {
-          setGlobalSceneSettings((prev) => ({ ...prev, rotationSpeed: s.rotationSpeed }));
-        }
-        if (s.dayNightMode === 'day' || s.dayNightMode === 'night') {
-          setDayNightMode(s.dayNightMode);
-          setUseAdaptiveAlbumTheme(true);
-        }
-        if (s.groundEq) {
-          setGroundEqSettings(s.groundEq);
-        }
-        if (s.camera) {
-          const camJson = JSON.stringify(s.camera);
-          if (camJson !== lastRemoteCameraJsonRef.current) {
-            lastRemoteCameraJsonRef.current = camJson;
-            setCameraParams(s.camera);
-            setExternalCameraAnimate(false);
-            setExternalCameraState(cameraParamsToState(s.camera));
-            setExternalCameraVersion((v) => v + 1);
-          }
-        }
-      } catch {
-        // ignore transient network errors
-      } finally {
-        inFlight = false;
-      }
-    };
-    poll();
-    const timer = window.setInterval(poll, 1000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      if (livePushTimerRef.current !== null) {
-        window.clearTimeout(livePushTimerRef.current);
-      }
-    };
-  }, []);
-
   const handleDayNightModeChange = (nextMode: DayNightMode) => {
     setDayNightMode(nextMode);
     setUseAdaptiveAlbumTheme(true);
-    pushLiveTunerState({ dayNightMode: nextMode });
   };
 
   const activateThemeId = (themeId: string) => {
@@ -367,7 +251,6 @@ export default function App() {
   const updateGroundEqSettings = (settings: StoredGroundEqSettings) => {
     setGroundEqSettings(settings);
     writeGroundEqSettingsStorage(settings);
-    pushLiveTunerState({ groundEq: settings });
   };
 
   useEffect(() => {
@@ -396,7 +279,6 @@ export default function App() {
   const updateLyricsSettings = (newSettings: LyricsSettings) => {
     setLyricsSettings(newSettings);
     writeLyricsSettingsStorage(newSettings);
-    pushLiveTunerState({ lyrics: newSettings });
   };
 
   useEffect(() => {

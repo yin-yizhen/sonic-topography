@@ -31,33 +31,6 @@ app.get('/api/playlists', async (_req, res) => {
   res.json({ playlists: await readPlaylistsFile() });
 });
 
-// --- Live Tuner Sync (Desktop OpticalTuner -> Phone lightweight ?since=ts poll) ---
-let latestLiveTunerPayload = null;
-
-app.get('/api/live-tuner', (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  const since = Number(req.query.since || 0);
-  if (!latestLiveTunerPayload || latestLiveTunerPayload.ts <= since) {
-    res.json({ changed: false, ts: latestLiveTunerPayload?.ts || 0 });
-    return;
-  }
-  res.json({ changed: true, ...latestLiveTunerPayload });
-});
-
-app.post('/api/live-tuner', (req, res) => {
-  const body = req.body;
-  if (!body || typeof body !== 'object' || !body.state) {
-    res.status(400).json({ ok: false });
-    return;
-  }
-  latestLiveTunerPayload = {
-    senderId: String(body.senderId || ''),
-    ts: Date.now(),
-    state: body.state,
-  };
-  res.json({ ok: true, ts: latestLiveTunerPayload.ts });
-});
-
 app.get('/api/cover-proxy', async (req, res) => {
   try {
     const rawUrl = String(req.query.url || '').trim();
